@@ -30,7 +30,7 @@
 node /absolute/path/to/JournalEditor/src/mcp.js
 ```
 
-服务提供十四个工具：
+服务提供十七个工具：
 
 - `worklog_initialize`：初始化或定位工作区日志库。
 - `worklog_include`：以结构化请求保存源会话纳入快照。
@@ -46,6 +46,9 @@ node /absolute/path/to/JournalEditor/src/mcp.js
 - `worklog_weekly_list_versions`：读取周报版本并列出所有待提交周报。
 - `worklog_weekly_edit`：从任意周报版本创建新的待提交草稿。
 - `worklog_weekly_submit`：仅在用户明确触发后提交并锁定周报。
+- `worklog_snapshots_clean`：清理已到期快照，或在知情确认后提前清理指定快照。
+- `worklog_library_diagnose`：检查格式、归属和一致性，并报告安全只读状态。
+- `worklog_library_export`：默认仅导出不含来源正文和报告正文的安全元数据。
 
 ## 本地降级入口
 
@@ -113,6 +116,16 @@ node src/cli.js weekly-list-versions --input history.json
 node src/cli.js weekly-edit --input edit.json
 node src/cli.js weekly-submit --input submit.json
 ```
+
+快照生命周期和日志库恢复命令也复用 MCP 契约：
+
+```sh
+node src/cli.js snapshots-clean --input cleanup.json
+node src/cli.js library-diagnose --input diagnosis.json
+node src/cli.js library-export --input export.json
+```
+
+到期清理会持续保留待提交周报引用的快照，并在周报提交满七天后删除正文。提前清理必须传入指定 `snapshotIds` 和 `userConfirmed: true`。日志库升级会保留完整 v1 备份；一致性失败后所有写操作停止，但诊断和默认隐私导出仍可使用。敏感导出必须同时设置 `includeSensitive: true` 和 `userConfirmed: true`。
 
 默认日志库位于工作区的 `.codex-logs/`，工作区配置位于 `.codex-worklog.json`。初始化后应按项目需要手动把这两个本地路径加入忽略规则。
 

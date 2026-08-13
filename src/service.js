@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import {
   access,
+  chmod,
+  cp,
   link,
   mkdir,
   open,
@@ -15,7 +17,17 @@ import { WorklogError } from "./errors.js";
 
 const CONFIG_FILE = ".codex-worklog.json";
 const DEFAULT_LIBRARY = ".codex-logs";
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
+const LIBRARY_JSON_FILES = [
+  "sources.json",
+  "snapshots.json",
+  "operations.json",
+  "work-items.json",
+  "daily-drafts.json",
+  "daily-generations.json",
+  "weekly-reports.json",
+  "weekly-generations.json"
+];
 const WORK_ITEM_SECTIONS = new Set(["content", "results", "thoughts", "risks", "nextSteps"]);
 const WEEKLY_SECTION_HEADINGS = ["本周完成", "关键进展", "问题与风险", "下周计划", "个人思考与方法沉淀"];
 
@@ -308,7 +320,94 @@ function resolveLibraryPath(workspacePath, configuredPath = DEFAULT_LIBRARY) {
   return path.resolve(workspacePath, configuredPath);
 }
 
-export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Date() } = {}) {
+function backupSuffix(date) {
+  return date.toISOString().replace(/[:.]/g, "-");
+}
+
+export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Date(), migrationHook } = {}) {
+  async function migrateLibrary(libraryPath, manifest) {
+    if (manifest.schema_version === SCHEMA_VERSION) return null;
+    if (manifest.schema_version !== 1) {
+      throw new WorklogError("UNSUPPORTED_SCHEMA_VERSION", "日志库格式版本不受支持", {
+        actualSchemaVersion: manifest.schema_version,
+        supportedSchemaVersion: SCHEMA_VERSION,
+        libraryPath
+      });
+    }
+    const parent = path.dirname(libraryPath);
+    const name = path.basename(libraryPath);
+    const suffix = `${backupSuffix(now())}-${randomUUID()}`;
+    const stagedPath = path.join(parent, `.${name}.migration-${suffix}`);
+    const backupPath = path.join(parent, `${name}.backup-v1-${suffix}`);
+    let originalMoved = false;
+    try {
+      await cp(libraryPath, stagedPath, { recursive: true, force: false, filter: (source) => path.basename(source) !== ".write.lock" });
+      const stagedManifestPath = path.join(stagedPath, "manifest.json");
+      await atomicWriteJson(stagedManifestPath, {
+        ...manifest,
+        schema_version: SCHEMA_VERSION,
+        migrated_at: now().toISOString(),
+        migrated_from: manifest.schema_version,
+        read_only: false
+      });
+      for (const fileName of LIBRARY_JSON_FILES) {
+        const value = await readJson(path.join(stagedPath, fileName));
+        if (!Array.isArray(value)) throw new Error(`${fileName} 必须包含 JSON 数组`);
+      }
+      if (migrationHook) await migrationHook({ stage: "before_switch", stagedPath, backupPath });
+      await rename(libraryPath, backupPath);
+      originalMoved = true;
+      if (migrationHook) await migrationHook({ stage: "after_backup", stagedPath, backupPath });
+      await rename(stagedPath, libraryPath);
+      await syncDirectory(parent);
+      return backupPath;
+    } catch (error) {
+      await rm(stagedPath, { recursive: true, force: true });
+      if (originalMoved) {
+        try {
+          await rename(backupPath, libraryPath);
+          await syncDirectory(parent);
+        } catch (rollbackError) {
+          throw new WorklogError("MIGRATION_ROLLBACK_FAILED", "日志库升级失败，且旧库自动恢复失败", {
+            libraryPath,
+            backupPath,
+            cause: error.message,
+            rollbackCause: rollbackError.message
+          });
+        }
+      }
+      throw new WorklogError("MIGRATION_FAILED", "日志库升级失败，已恢复旧库", { libraryPath, cause: error.message });
+    }
+  }
+
+  async function markReadOnly(libraryPath, manifest, reason) {
+    const readOnlyManifest = {
+      ...manifest,
+      read_only: true,
+      read_only_reason: reason,
+      read_only_since: manifest.read_only_since ?? now().toISOString()
+    };
+    await atomicWriteJson(path.join(libraryPath, "manifest.json"), readOnlyManifest);
+    return readOnlyManifest;
+  }
+
+  async function validateLibrary(libraryPath, manifest, { persistFailure = true } = {}) {
+    const failures = [];
+    if (manifest.schema_version !== SCHEMA_VERSION) failures.push(`schema_version 应为 ${SCHEMA_VERSION}`);
+    for (const fileName of LIBRARY_JSON_FILES) {
+      try {
+        const value = await readJson(path.join(libraryPath, fileName));
+        if (!Array.isArray(value)) failures.push(`${fileName} 不是数组`);
+      } catch (error) {
+        failures.push(`${fileName}: ${error.code === "ENOENT" ? "文件缺失" : "无法读取或解析"}`);
+      }
+    }
+    if (failures.length > 0 && persistFailure && !manifest.read_only) {
+      await markReadOnly(libraryPath, manifest, failures.join("; "));
+    }
+    return failures;
+  }
+
   async function initializeWorkspace({ workspacePath, libraryPath: requestedLibraryPath } = {}) {
     requireString(workspacePath, "workspacePath");
     const absoluteWorkspacePath = path.resolve(workspacePath);
@@ -326,7 +425,7 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
         }
         throw error;
       }
-      const manifest = await readJson(path.join(libraryPath, "manifest.json"));
+      let manifest = await readJson(path.join(libraryPath, "manifest.json"));
       if (manifest.workspace_id !== existingConfig.workspace_id) {
         throw new WorklogError("WORKSPACE_OWNERSHIP_CONFLICT", "工作区配置与日志库归属不一致", {
           expectedWorkspaceId: existingConfig.workspace_id,
@@ -334,7 +433,17 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
           libraryPath
         });
       }
-      return { workspaceId: manifest.workspace_id, libraryPath, created: false };
+      const backupPath = await migrateLibrary(libraryPath, manifest);
+      if (backupPath) manifest = await readJson(path.join(libraryPath, "manifest.json"));
+      await chmod(libraryPath, 0o700);
+      const failures = await validateLibrary(libraryPath, manifest);
+      return {
+        workspaceId: manifest.workspace_id,
+        libraryPath,
+        created: false,
+        readOnly: failures.length > 0 || manifest.read_only === true,
+        ...(backupPath ? { backupPath } : {})
+      };
     }
 
     const configuredLibraryPath = requestedLibraryPath ?? DEFAULT_LIBRARY;
@@ -362,22 +471,31 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
       await atomicWriteJson(path.join(libraryPath, "weekly-reports.json"), []);
       await atomicWriteJson(path.join(libraryPath, "weekly-generations.json"), []);
       await atomicWriteJson(configPath, { workspace_id: workspaceId, library_path: configuredLibraryPath });
-      return { workspaceId, libraryPath, created: true };
+      await chmod(libraryPath, 0o700);
+      return { workspaceId, libraryPath, created: true, readOnly: false };
     });
   }
 
-  async function locateWorkspace(workspacePath) {
+  async function locateWorkspace(workspacePath, { write = false, validate = true } = {}) {
     requireString(workspacePath, "workspacePath");
     const absoluteWorkspacePath = path.resolve(workspacePath);
     const config = await readJson(path.join(absoluteWorkspacePath, CONFIG_FILE), null);
     if (!config) throw new WorklogError("WORKSPACE_NOT_INITIALIZED", "当前工作区尚未初始化日志库");
     const libraryPath = resolveLibraryPath(absoluteWorkspacePath, config.library_path);
-    const manifest = await readJson(path.join(libraryPath, "manifest.json"), null);
+    let manifest = await readJson(path.join(libraryPath, "manifest.json"), null);
     if (!manifest) throw new WorklogError("LIBRARY_NOT_FOUND", `配置指向的日志库不存在：${libraryPath}`, { libraryPath });
     if (manifest.workspace_id !== config.workspace_id) {
       throw new WorklogError("WORKSPACE_OWNERSHIP_CONFLICT", "工作区配置与日志库归属不一致", { libraryPath });
     }
-    return { workspaceId: config.workspace_id, libraryPath };
+    const failures = validate ? await validateLibrary(libraryPath, manifest) : [];
+    if (failures.length > 0) manifest = await readJson(path.join(libraryPath, "manifest.json"));
+    if (write && manifest.read_only) {
+      throw new WorklogError("LIBRARY_READ_ONLY", "日志库一致性校验失败，当前处于安全只读状态", {
+        libraryPath,
+        reason: manifest.read_only_reason
+      });
+    }
+    return { workspaceId: config.workspace_id, libraryPath, manifest, failures };
   }
 
   async function includeSession(request = {}) {
@@ -392,7 +510,7 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
     if (!Array.isArray(request.content) || request.content.length === 0) {
       throw new WorklogError("INVALID_REQUEST", "content 必须是非空数组", { field: "content" });
     }
-    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath, { write: true });
     const {
       workspacePath: _workspacePath,
       operationId: _operationId,
@@ -474,7 +592,7 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
     if (!Number.isInteger(maxSnapshotsPerBatch) || maxSnapshotsPerBatch < 1) {
       throw new WorklogError("INVALID_REQUEST", "maxSnapshotsPerBatch 必须是正整数", { field: "maxSnapshotsPerBatch" });
     }
-    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath, { write: true });
     const fingerprint = operationFingerprint("prepare_daily", workspaceId, request, {
       maxSnapshotsPerBatch,
       modelId: request.modelId ?? "unknown"
@@ -554,7 +672,7 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
     if (modes.filter(Boolean).length !== 1) {
       throw new WorklogError("INVALID_REQUEST", "必须且只能提供 workItems、failure 或 exclude 其中一种批次结果");
     }
-    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath, { write: true });
     const fingerprint = operationFingerprint("save_daily_batch", workspaceId, request);
 
     return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
@@ -734,7 +852,7 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
 
   async function finalizeDaily(request = {}) {
     for (const field of ["workspacePath", "operationId", "generationId"]) requireString(request[field], field);
-    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath, { write: true });
     const fingerprint = operationFingerprint("finalize_daily", workspaceId, request);
 
     return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
@@ -882,7 +1000,7 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
   async function createDerivedDailyDraft(request, type, content, origin) {
     for (const field of ["workspacePath", "operationId", "dailyDraftId"]) requireString(request[field], field);
     requireString(content, "markdown");
-    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath, { write: true });
     const fingerprint = operationFingerprint(type, workspaceId, request);
 
     return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
@@ -955,7 +1073,7 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
 
   async function confirmDaily(request = {}) {
     for (const field of ["workspacePath", "operationId", "dailyDraftId"]) requireString(request[field], field);
-    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath, { write: true });
     const fingerprint = operationFingerprint("confirm_daily", workspaceId, request);
 
     return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
@@ -1019,7 +1137,7 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
     if (!["import", "save_copy"].includes(request.action)) {
       throw new WorklogError("INVALID_REQUEST", "action 必须是 import 或 save_copy", { field: "action" });
     }
-    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath, { write: true });
 
     return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
       const operationsPath = path.join(libraryPath, "operations.json");
@@ -1098,7 +1216,7 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
       throw new WorklogError("INVALID_REQUEST", "skippedLogDates 只能包含目标自然周内的日期", { field: "skippedLogDates" });
     }
     const uniqueSkippedLogDates = [...new Set(skippedLogDates)].sort();
-    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath, { write: true });
     const fingerprint = operationFingerprint("prepare_weekly", workspaceId, request, {
       weekStart,
       weekEnd,
@@ -1191,7 +1309,7 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
 
   async function finalizeWeekly(request = {}) {
     for (const field of ["workspacePath", "operationId", "generationId"]) requireString(request[field], field);
-    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath, { write: true });
     const fingerprint = operationFingerprint("finalize_weekly", workspaceId, request);
 
     return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
@@ -1289,7 +1407,7 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
 
   async function editWeekly(request = {}) {
     for (const field of ["workspacePath", "operationId", "weeklyReportId", "markdown"]) requireString(request[field], field);
-    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath, { write: true });
     const fingerprint = operationFingerprint("edit_weekly", workspaceId, request);
     return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
       const operationsPath = path.join(libraryPath, "operations.json");
@@ -1336,7 +1454,7 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
 
   async function submitWeekly(request = {}) {
     for (const field of ["workspacePath", "operationId", "weeklyReportId"]) requireString(request[field], field);
-    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath, { write: true });
     const fingerprint = operationFingerprint("submit_weekly", workspaceId, request);
     return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
       const operationsPath = path.join(libraryPath, "operations.json");
@@ -1365,6 +1483,151 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
     });
   }
 
+  async function cleanSnapshots(request = {}) {
+    for (const field of ["workspacePath", "operationId"]) requireString(request[field], field);
+    if (request.snapshotIds !== undefined && (!Array.isArray(request.snapshotIds) || request.snapshotIds.some((id) => typeof id !== "string"))) {
+      throw new WorklogError("INVALID_REQUEST", "snapshotIds 必须是字符串数组", { field: "snapshotIds" });
+    }
+    const early = request.snapshotIds !== undefined;
+    if (early && request.userConfirmed !== true) {
+      throw new WorklogError("USER_CONFIRMATION_REQUIRED", "提前清理会永久删除来源正文，必须由用户明确知情确认");
+    }
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath, { write: true });
+    const fingerprint = operationFingerprint("clean_snapshots", workspaceId, request);
+    return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
+      const operationsPath = path.join(libraryPath, "operations.json");
+      const snapshotsPath = path.join(libraryPath, "snapshots.json");
+      const operations = await readJson(operationsPath, []);
+      const duplicate = duplicateResult(
+        operations.find((operation) => operation.operation_id === request.operationId && operation.type === "clean_snapshots"),
+        fingerprint,
+        request.operationId
+      );
+      if (duplicate) return duplicate;
+      const [snapshots, sources, workItems, dailyDrafts, dailyGenerations, weeklyReports] = await Promise.all([
+        readJson(snapshotsPath, []),
+        readJson(path.join(libraryPath, "sources.json"), []),
+        readJson(path.join(libraryPath, "work-items.json"), []),
+        readJson(path.join(libraryPath, "daily-drafts.json"), []),
+        readJson(path.join(libraryPath, "daily-generations.json"), []),
+        readJson(path.join(libraryPath, "weekly-reports.json"), [])
+      ]);
+      const requestedIds = new Set(request.snapshotIds ?? []);
+      const missingSnapshotIds = [...requestedIds].filter((id) => !snapshots.some((snapshot) => snapshot.snapshot_id === id));
+      if (missingSnapshotIds.length > 0) {
+        throw new WorklogError("SNAPSHOT_NOT_FOUND", "指定的纳入快照不存在", { missingSnapshotIds });
+      }
+      const generationByDraftId = new Map(dailyDrafts.map((draft) => [draft.daily_draft_id, draft.generation_id]));
+      const snapshotsByGenerationId = new Map(dailyGenerations.map((generation) => [generation.generation_id, generation.input_snapshot_ids ?? []]));
+      const protection = new Map();
+      for (const report of weeklyReports) {
+        const snapshotIds = new Set(report.daily_draft_ids.flatMap((draftId) => snapshotsByGenerationId.get(generationByDraftId.get(draftId)) ?? []));
+        for (const snapshotId of snapshotIds) {
+          const current = protection.get(snapshotId) ?? { pending: false, deleteAfter: null };
+          if (report.status === "draft") current.pending = true;
+          if (report.status === "submitted" && report.submitted_at) {
+            const deleteAfter = new Date(new Date(report.submitted_at).getTime() + 7 * 24 * 60 * 60 * 1000);
+            if (!current.deleteAfter || deleteAfter > current.deleteAfter) current.deleteAfter = deleteAfter;
+          }
+          protection.set(snapshotId, current);
+        }
+      }
+      const cleanedAt = now();
+      const deletedSnapshotIds = [];
+      const scheduledSnapshotIds = [];
+      const retainedSnapshotIds = [];
+      for (const snapshot of snapshots) {
+        if (snapshot.retention_status === "deleted") continue;
+        const state = protection.get(snapshot.snapshot_id);
+        const shouldDelete = early
+          ? requestedIds.has(snapshot.snapshot_id)
+          : state && !state.pending && state.deleteAfter && cleanedAt >= state.deleteAfter;
+        if (shouldDelete) {
+          const source = sources.find((item) => item.source_id === snapshot.source_id);
+          snapshot.retention_status = "deleted";
+          snapshot.deleted_at = cleanedAt.toISOString();
+          snapshot.deletion_reason = early ? "user_confirmed_early_cleanup" : "retention_expired";
+          snapshot.source_title = source?.title ?? null;
+          snapshot.external_thread_id = source?.external_thread_id ?? null;
+          snapshot.work_item_ids = workItems.filter((item) => Object.values(item.sections ?? {}).flat()
+            .some((statement) => statement.snapshot_ids?.includes(snapshot.snapshot_id)))
+            .map((item) => item.work_item_id);
+          delete snapshot.content;
+          delete snapshot.cursor;
+          delete snapshot.incremental_range;
+          deletedSnapshotIds.push(snapshot.snapshot_id);
+        } else if (state?.deleteAfter && !state.pending) {
+          snapshot.retention_status = "scheduled_for_deletion";
+          snapshot.delete_after = state.deleteAfter.toISOString();
+          scheduledSnapshotIds.push(snapshot.snapshot_id);
+        } else {
+          snapshot.retention_status = "retained";
+          delete snapshot.delete_after;
+          retainedSnapshotIds.push(snapshot.snapshot_id);
+        }
+      }
+      const result = { deletedSnapshotIds, scheduledSnapshotIds, retainedSnapshotIds, duplicate: false };
+      operations.push({ operation_id: request.operationId, type: "clean_snapshots", input_fingerprint: fingerprint, result, completed_at: cleanedAt.toISOString() });
+      await atomicWriteJson(snapshotsPath, snapshots);
+      await atomicWriteJson(operationsPath, operations);
+      return result;
+    });
+  }
+
+  async function diagnoseLibrary(request = {}) {
+    requireString(request.workspacePath, "workspacePath");
+    const { workspaceId, libraryPath, manifest, failures } = await locateWorkspace(request.workspacePath);
+    return {
+      workspaceId,
+      libraryPath,
+      schemaVersion: manifest.schema_version,
+      readOnly: manifest.read_only === true || failures.length > 0,
+      failures,
+      ...(manifest.read_only_reason ? { readOnlyReason: manifest.read_only_reason } : {})
+    };
+  }
+
+  async function exportLibrary(request = {}) {
+    requireString(request.workspacePath, "workspacePath");
+    if (request.includeSensitive === true && request.userConfirmed !== true) {
+      throw new WorklogError("USER_CONFIRMATION_REQUIRED", "导出来源快照或报告正文必须由用户明确确认");
+    }
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const [sources, snapshots, workItems, dailyDrafts, weeklyReports] = await Promise.all([
+      readJson(path.join(libraryPath, "sources.json"), []),
+      readJson(path.join(libraryPath, "snapshots.json"), []),
+      readJson(path.join(libraryPath, "work-items.json"), []),
+      readJson(path.join(libraryPath, "daily-drafts.json"), []),
+      readJson(path.join(libraryPath, "weekly-reports.json"), [])
+    ]);
+    const sourceRecords = Array.isArray(sources) ? sources : [];
+    const snapshotRecords = Array.isArray(snapshots) ? snapshots : [];
+    const workItemRecords = Array.isArray(workItems) ? workItems : [];
+    const dailyDraftRecords = Array.isArray(dailyDrafts) ? dailyDrafts : [];
+    const weeklyReportRecords = Array.isArray(weeklyReports) ? weeklyReports : [];
+    const result = {
+      workspaceId,
+      sources: sourceRecords.map(({ cursor: _cursor, ...source }) => source),
+      snapshots: snapshotRecords.map(({ content: _content, cursor: _cursor, incremental_range: _range, ...snapshot }) => snapshot),
+      workItemCount: workItemRecords.length,
+      dailyDrafts: dailyDraftRecords.map(({ markdown_path: _path, content_hash: _hash, ...draft }) => draft),
+      weeklyReports: weeklyReportRecords.map(({ markdown_path: _path, content_hash: _hash, ...report }) => report),
+      sensitiveContentIncluded: request.includeSensitive === true
+    };
+    if (request.includeSensitive === true) {
+      result.snapshots = snapshotRecords;
+      result.dailyDrafts = await Promise.all(dailyDraftRecords.map(async (draft) => ({
+        ...draft,
+        content: await readFile(path.join(libraryPath, draft.markdown_path), "utf8")
+      })));
+      result.weeklyReports = await Promise.all(weeklyReportRecords.map(async (report) => ({
+        ...report,
+        content: await readFile(path.join(libraryPath, report.markdown_path), "utf8")
+      })));
+    }
+    return result;
+  }
+
   return {
     initializeWorkspace,
     includeSession,
@@ -1380,6 +1643,9 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
     listWeeklyVersions,
     editWeekly,
     submitWeekly,
+    cleanSnapshots,
+    diagnoseLibrary,
+    exportLibrary,
     locateWorkspace
   };
 }

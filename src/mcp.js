@@ -374,6 +374,45 @@ const tools = [
       required: ["workspacePath", "operationId", "weeklyReportId"],
       additionalProperties: false
     }
+  },
+  {
+    name: "worklog_snapshots_clean",
+    description: "执行到期快照清理，或在用户明确确认后提前清理指定快照。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        operationId: { type: "string" },
+        snapshotIds: { type: "array", items: { type: "string" } },
+        userConfirmed: { type: "boolean" }
+      },
+      required: ["workspacePath", "operationId"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "worklog_library_diagnose",
+    description: "检查日志库格式、归属和一致性状态；安全只读状态下仍可调用。",
+    inputSchema: {
+      type: "object",
+      properties: { workspacePath: { type: "string" } },
+      required: ["workspacePath"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "worklog_library_export",
+    description: "默认导出不含来源正文和报告正文的隐私安全元数据。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        includeSensitive: { type: "boolean", default: false },
+        userConfirmed: { type: "boolean" }
+      },
+      required: ["workspacePath"],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -400,6 +439,9 @@ async function callTool(name, args) {
   if (name === "worklog_weekly_list_versions") return service.listWeeklyVersions(args);
   if (name === "worklog_weekly_edit") return service.editWeekly(args);
   if (name === "worklog_weekly_submit") return service.submitWeekly(args);
+  if (name === "worklog_snapshots_clean") return service.cleanSnapshots(args);
+  if (name === "worklog_library_diagnose") return service.diagnoseLibrary(args);
+  if (name === "worklog_library_export") return service.exportLibrary(args);
   throw new WorklogError("TOOL_NOT_FOUND", `未知工具：${name}`);
 }
 

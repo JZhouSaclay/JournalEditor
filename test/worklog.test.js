@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, open, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -95,7 +95,10 @@ test("exposes initialization and inclusion as MCP tools", async () => {
     "worklog_weekly_finalize",
     "worklog_weekly_list_versions",
     "worklog_weekly_edit",
-    "worklog_weekly_submit"
+    "worklog_weekly_submit",
+    "worklog_snapshots_clean",
+    "worklog_library_diagnose",
+    "worklog_library_export"
   ]);
   assert.equal(responses[2].result.structuredContent.created, true);
   assert.equal(responses[3].result.structuredContent.duplicate, false);
@@ -1396,4 +1399,152 @@ test("exposes the weekly workflow through MCP, CLI, and the plugin skill", async
   });
   assert.equal(submittedCall.exitCode, 0, submittedCall.stderr);
   assert.equal(JSON.parse(submittedCall.stdout).status, "submitted");
+});
+
+async function createWeeklyLifecycle(service, workspacePath, sequence = 401) {
+  const daily = await createConfirmedDaily(service, workspacePath, sequence, "2026-08-13", "验证快照生命周期。");
+  const prepared = await service.prepareWeekly({
+    workspacePath,
+    operationId: `retention-weekly-prepare-${sequence}`,
+    weekContainingDate: "2026-08-13",
+    timezone: "Asia/Shanghai",
+    strategyVersion: "weekly-v1",
+    skippedLogDates: ["2026-08-10", "2026-08-11", "2026-08-12", "2026-08-14", "2026-08-15", "2026-08-16"]
+  });
+  const report = await service.finalizeWeekly({
+    workspacePath,
+    operationId: `retention-weekly-finalize-${sequence}`,
+    generationId: prepared.generationId,
+    draft: weeklyDraft([daily.dailyDraftId]),
+    conflicts: []
+  });
+  return { daily, report };
+}
+
+test("retains pending weekly snapshots and deletes them only at the seventh day after submission", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-retention-"));
+  let currentTime = new Date("2026-08-20T00:00:00.000Z");
+  const service = createWorklogService({ now: () => new Date(currentTime) });
+  const initialized = await service.initializeWorkspace({ workspacePath });
+  const { report } = await createWeeklyLifecycle(service, workspacePath);
+  const [snapshot] = JSON.parse(await readFile(path.join(initialized.libraryPath, "snapshots.json"), "utf8"));
+
+  currentTime = new Date("2026-09-20T00:00:00.000Z");
+  const pending = await service.cleanSnapshots({ workspacePath, operationId: "cleanup-pending" });
+  assert.deepEqual(pending.retainedSnapshotIds, [snapshot.snapshot_id]);
+  currentTime = new Date("2026-08-21T00:00:00.000Z");
+  await service.submitWeekly({ workspacePath, operationId: "cleanup-submit", weeklyReportId: report.weeklyReportId });
+
+  currentTime = new Date("2026-08-27T23:59:59.999Z");
+  const beforeBoundary = await service.cleanSnapshots({ workspacePath, operationId: "cleanup-before-boundary" });
+  assert.deepEqual(beforeBoundary.scheduledSnapshotIds, [snapshot.snapshot_id]);
+  currentTime = new Date("2026-08-28T00:00:00.000Z");
+  const atBoundary = await service.cleanSnapshots({ workspacePath, operationId: "cleanup-at-boundary" });
+  assert.deepEqual(atBoundary.deletedSnapshotIds, [snapshot.snapshot_id]);
+  const [deleted] = JSON.parse(await readFile(path.join(initialized.libraryPath, "snapshots.json"), "utf8"));
+  assert.equal(deleted.retention_status, "deleted");
+  assert.equal("content" in deleted, false);
+  assert.match(deleted.content_hash, /^[0-9a-f]{64}$/);
+  assert.equal(deleted.log_date, "2026-08-13");
+  assert.equal(deleted.source_title, "周报来源 401");
+  assert.equal(deleted.work_item_ids.length, 1);
+});
+
+test("requires informed confirmation for early cleanup and keeps only minimum source metadata", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-early-cleanup-"));
+  const service = createWorklogService();
+  const initialized = await service.initializeWorkspace({ workspacePath });
+  await createWeeklyLifecycle(service, workspacePath, 402);
+  const [snapshot] = JSON.parse(await readFile(path.join(initialized.libraryPath, "snapshots.json"), "utf8"));
+  await assert.rejects(
+    service.cleanSnapshots({ workspacePath, operationId: "early-cleanup-denied", snapshotIds: [snapshot.snapshot_id] }),
+    { code: "USER_CONFIRMATION_REQUIRED" }
+  );
+  await service.cleanSnapshots({
+    workspacePath,
+    operationId: "early-cleanup-confirmed",
+    snapshotIds: [snapshot.snapshot_id],
+    userConfirmed: true
+  });
+  const [deleted] = JSON.parse(await readFile(path.join(initialized.libraryPath, "snapshots.json"), "utf8"));
+  assert.equal(deleted.deletion_reason, "user_confirmed_early_cleanup");
+  assert.equal("content" in deleted, false);
+  assert.equal("cursor" in deleted, false);
+  assert.equal(deleted.source_id, snapshot.source_id);
+});
+
+test("migrates v1 with a complete backup and rolls back when switching fails", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-migration-"));
+  const initial = createWorklogService();
+  const initialized = await initial.initializeWorkspace({ workspacePath });
+  const manifestPath = path.join(initialized.libraryPath, "manifest.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  await writeFile(manifestPath, `${JSON.stringify({ ...manifest, schema_version: 1 }, null, 2)}\n`, { mode: 0o600 });
+  const migrated = await initial.initializeWorkspace({ workspacePath });
+  assert.equal(JSON.parse(await readFile(manifestPath, "utf8")).schema_version, 2);
+  assert.equal(JSON.parse(await readFile(path.join(migrated.backupPath, "manifest.json"), "utf8")).schema_version, 1);
+
+  const rollbackWorkspace = await mkdtemp(path.join(tmpdir(), "worklog-migration-rollback-"));
+  const rollbackInitial = await initial.initializeWorkspace({ workspacePath: rollbackWorkspace });
+  const rollbackManifestPath = path.join(rollbackInitial.libraryPath, "manifest.json");
+  const rollbackManifest = JSON.parse(await readFile(rollbackManifestPath, "utf8"));
+  await writeFile(rollbackManifestPath, `${JSON.stringify({ ...rollbackManifest, schema_version: 1 }, null, 2)}\n`, { mode: 0o600 });
+  const failing = createWorklogService({ migrationHook: ({ stage }) => {
+    if (stage === "after_backup") throw new Error("simulated switch failure");
+  } });
+  await assert.rejects(failing.initializeWorkspace({ workspacePath: rollbackWorkspace }), { code: "MIGRATION_FAILED" });
+  assert.equal(JSON.parse(await readFile(rollbackManifestPath, "utf8")).schema_version, 1);
+});
+
+test("enters safe read-only mode on consistency failure while diagnostics and private export remain available", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-read-only-"));
+  const service = createWorklogService();
+  const initialized = await service.initializeWorkspace({ workspacePath });
+  await writeFile(path.join(initialized.libraryPath, "sources.json"), "{}\n", "utf8");
+  const diagnosis = await service.diagnoseLibrary({ workspacePath });
+  assert.equal(diagnosis.readOnly, true);
+  assert.match(diagnosis.readOnlyReason, /sources\.json/);
+  await assert.rejects(service.includeSession({
+    workspacePath,
+    operationId: "read-only-write",
+    logDate: "2026-08-13",
+    timezone: "Asia/Shanghai",
+    sourceSession: { title: "不应写入" },
+    content: [{ kind: "fact", text: "不应写入损坏日志库" }]
+  }), { code: "LIBRARY_READ_ONLY" });
+  const exported = await service.exportLibrary({ workspacePath });
+  assert.equal(exported.sensitiveContentIncluded, false);
+});
+
+test("uses private permissions and excludes snapshot and report bodies from default export", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-private-export-"));
+  const service = createWorklogService();
+  const initialized = await service.initializeWorkspace({ workspacePath });
+  await createWeeklyLifecycle(service, workspacePath, 403);
+  assert.equal((await stat(initialized.libraryPath)).mode & 0o777, 0o700);
+  assert.equal((await stat(path.join(initialized.libraryPath, "snapshots.json"))).mode & 0o777, 0o600);
+  const exported = await service.exportLibrary({ workspacePath });
+  assert.equal("content" in exported.snapshots[0], false);
+  assert.equal("content" in exported.dailyDrafts[0], false);
+  assert.equal("content" in exported.weeklyReports[0], false);
+  await assert.rejects(service.exportLibrary({ workspacePath, includeSensitive: true }), { code: "USER_CONFIRMATION_REQUIRED" });
+  const sensitive = await service.exportLibrary({ workspacePath, includeSensitive: true, userConfirmed: true });
+  assert.equal(Array.isArray(sensitive.snapshots[0].content), true);
+  assert.match(sensitive.weeklyReports[0].content, /周报/);
+});
+
+test("exposes lifecycle, diagnosis, and export through MCP and local fallback", async () => {
+  const responses = await callMcp([{ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }]);
+  const byName = Object.fromEntries(responses[0].result.tools.map((tool) => [tool.name, tool]));
+  assert.deepEqual(byName.worklog_snapshots_clean.inputSchema.required, ["workspacePath", "operationId"]);
+  assert.deepEqual(byName.worklog_library_diagnose.inputSchema.required, ["workspacePath"]);
+  assert.equal(byName.worklog_library_export.inputSchema.properties.includeSensitive.default, false);
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-lifecycle-cli-"));
+  await createWorklogService().initializeWorkspace({ workspacePath });
+  const diagnosis = await callCli(["library-diagnose", "--input", "-"], { workspacePath });
+  assert.equal(diagnosis.exitCode, 0, diagnosis.stderr);
+  assert.equal(JSON.parse(diagnosis.stdout).readOnly, false);
+  const exported = await callCli(["library-export", "--input", "-"], { workspacePath });
+  assert.equal(exported.exitCode, 0, exported.stderr);
+  assert.equal(JSON.parse(exported.stdout).sensitiveContentIncluded, false);
 });
