@@ -90,7 +90,12 @@ test("exposes initialization and inclusion as MCP tools", async () => {
     "worklog_daily_list_versions",
     "worklog_daily_edit",
     "worklog_daily_confirm",
-    "worklog_daily_handle_external"
+    "worklog_daily_handle_external",
+    "worklog_weekly_prepare",
+    "worklog_weekly_finalize",
+    "worklog_weekly_list_versions",
+    "worklog_weekly_edit",
+    "worklog_weekly_submit"
   ]);
   assert.equal(responses[2].result.structuredContent.created, true);
   assert.equal(responses[3].result.structuredContent.duplicate, false);
@@ -1195,4 +1200,200 @@ test("exposes daily review operations through MCP and the local fallback", async
   const historyCall = await callCli(["daily-list-versions", "--input", "-"], { workspacePath, logDate: "2026-08-13" });
   assert.equal(historyCall.exitCode, 0, historyCall.stderr);
   assert.equal(JSON.parse(historyCall.stdout).currentConfirmedDailyDraftId, draft.dailyDraftId);
+});
+
+async function createConfirmedDaily(service, workspacePath, sequence, logDate, text) {
+  const included = await service.includeSession({
+    workspacePath,
+    operationId: `weekly-include-${sequence}`,
+    logDate,
+    timezone: "Asia/Shanghai",
+    sourceSession: { title: `周报来源 ${sequence}` },
+    content: [{ kind: "fact", text }]
+  });
+  const prepared = await service.prepareDaily({
+    workspacePath,
+    operationId: `weekly-daily-prepare-${sequence}`,
+    logDate,
+    strategyVersion: "daily-v1"
+  });
+  const saved = await service.saveDailyBatch({
+    workspacePath,
+    operationId: `weekly-daily-save-${sequence}`,
+    generationId: prepared.generationId,
+    batchId: prepared.batch.batchId,
+    workItems: [{
+      mergeKey: `weekly-${sequence}`,
+      content: [{ kind: "fact", text, snapshotIds: [included.snapshotId] }]
+    }]
+  });
+  const draft = await service.finalizeDaily({
+    workspacePath,
+    operationId: `weekly-daily-finalize-${sequence}`,
+    generationId: prepared.generationId,
+    draft: { sections: [{ heading: "今日完成", entries: [{ text, evidenceStatementIds: [saved.workItems[0].sections.content[0].statementId] }] }] }
+  });
+  await service.confirmDaily({
+    workspacePath,
+    operationId: `weekly-daily-confirm-${sequence}`,
+    dailyDraftId: draft.dailyDraftId
+  });
+  return draft;
+}
+
+function weeklyDraft(dailyDraftIds) {
+  return {
+    sections: [
+      { heading: "本周完成", entries: [{ text: "完成周报闭环。", evidenceDailyDraftIds: dailyDraftIds }] },
+      { heading: "关键进展", entries: [{ text: "日报均已确认。", evidenceDailyDraftIds: dailyDraftIds }] },
+      { heading: "问题与风险", entries: [] },
+      { heading: "下周计划", entries: [{ text: "继续验证报告流程。", evidenceDailyDraftIds: dailyDraftIds }] },
+      { heading: "个人思考与方法沉淀", entries: [{ text: "先确认日报再汇总可保持事实边界。", evidenceDailyDraftIds: dailyDraftIds }] }
+    ]
+  };
+}
+
+test("prepares Monday-to-Sunday weekly input from only current confirmed daily reports", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-weekly-range-"));
+  const service = createWorklogService();
+  await service.initializeWorkspace({ workspacePath });
+  const monday = await createConfirmedDaily(service, workspacePath, 101, "2026-12-28", "完成跨年周的周一工作。");
+  const sunday = await createConfirmedDaily(service, workspacePath, 102, "2027-01-03", "完成跨年周的周日工作。");
+
+  await assert.rejects(
+    service.prepareWeekly({
+      workspacePath,
+      operationId: "weekly-range-missing",
+      weekContainingDate: "2027-01-03",
+      timezone: "Asia/Shanghai",
+      strategyVersion: "weekly-v1"
+    }),
+    (error) => error.code === "MISSING_CONFIRMED_DAILIES"
+      && error.details.weekStart === "2026-12-28"
+      && error.details.weekEnd === "2027-01-03"
+      && error.details.missingLogDates.length === 5
+  );
+
+  const prepared = await service.prepareWeekly({
+    workspacePath,
+    operationId: "weekly-range-skip",
+    weekContainingDate: "2027-01-03",
+    timezone: "Asia/Shanghai",
+    strategyVersion: "weekly-v1",
+    skippedLogDates: ["2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02"]
+  });
+  assert.equal(prepared.weekStart, "2026-12-28");
+  assert.equal(prepared.weekEnd, "2027-01-03");
+  assert.deepEqual(prepared.inputs.map((input) => input.dailyDraftId), [monday.dailyDraftId, sunday.dailyDraftId]);
+  assert.equal(prepared.inputs.every((input) => input.content.includes("日报")), true);
+});
+
+test("generates, explicitly submits, and revises immutable weekly reports", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-weekly-lifecycle-"));
+  const service = createWorklogService({ now: (() => {
+    let minute = 0;
+    return () => new Date(`2026-08-13T10:${String(minute++).padStart(2, "0")}:00.000Z`);
+  })() });
+  await service.initializeWorkspace({ workspacePath });
+  const daily = await createConfirmedDaily(service, workspacePath, 201, "2026-08-13", "完成周报版本状态机。");
+  const prepared = await service.prepareWeekly({
+    workspacePath,
+    operationId: "weekly-lifecycle-prepare",
+    weekContainingDate: "2026-08-16",
+    timezone: "Asia/Shanghai",
+    strategyVersion: "weekly-v1",
+    skippedLogDates: ["2026-08-10", "2026-08-11", "2026-08-12", "2026-08-14", "2026-08-15", "2026-08-16"]
+  });
+  await assert.rejects(
+    service.finalizeWeekly({
+      workspacePath,
+      operationId: "weekly-conflict-blocked",
+      generationId: prepared.generationId,
+      draft: weeklyDraft([daily.dailyDraftId]),
+      conflicts: [{ description: "两份日报对进度判断不同", userConfirmed: false }]
+    }),
+    { code: "GENERATION_BLOCKED" }
+  );
+  const draft = await service.finalizeWeekly({
+    workspacePath,
+    operationId: "weekly-lifecycle-finalize",
+    generationId: prepared.generationId,
+    draft: weeklyDraft([daily.dailyDraftId]),
+    conflicts: []
+  });
+  assert.equal(draft.status, "draft");
+  assert.match(await readFile(draft.markdownPath, "utf8"), /## 个人思考与方法沉淀/);
+
+  const beforeSubmit = await service.listWeeklyVersions({ workspacePath, weekContainingDate: "2026-08-10" });
+  assert.deepEqual(beforeSubmit.pendingReports.map((report) => report.weeklyReportId), [draft.weeklyReportId]);
+  const submitted = await service.submitWeekly({
+    workspacePath,
+    operationId: "weekly-lifecycle-submit",
+    weeklyReportId: draft.weeklyReportId
+  });
+  assert.equal(submitted.status, "submitted");
+  await assert.rejects(
+    service.submitWeekly({ workspacePath, operationId: "weekly-submit-again", weeklyReportId: draft.weeklyReportId }),
+    { code: "INVALID_WEEKLY_STATUS" }
+  );
+
+  const revision = await service.editWeekly({
+    workspacePath,
+    operationId: "weekly-lifecycle-revise",
+    weeklyReportId: submitted.weeklyReportId,
+    markdown: `${submitted.content}\n修订说明：补充后续计划。\n`
+  });
+  assert.equal(revision.version, 2);
+  assert.equal(revision.status, "draft");
+  assert.equal(revision.basedOnWeeklyReportId, submitted.weeklyReportId);
+  assert.equal(await readFile(submitted.markdownPath, "utf8"), submitted.content);
+  const history = await service.listWeeklyVersions({ workspacePath, weekContainingDate: "2026-08-13" });
+  assert.deepEqual(history.versions.map((report) => [report.version, report.status]), [[2, "draft"], [1, "submitted"]]);
+  assert.deepEqual(history.pendingReports.map((report) => report.weeklyReportId), [revision.weeklyReportId]);
+});
+
+test("exposes the weekly workflow through MCP, CLI, and the plugin skill", async () => {
+  const responses = await callMcp([{ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }]);
+  const byName = Object.fromEntries(responses[0].result.tools.map((tool) => [tool.name, tool]));
+  assert.deepEqual(byName.worklog_weekly_prepare.inputSchema.required, ["workspacePath", "operationId", "weekContainingDate", "timezone", "strategyVersion"]);
+  assert.deepEqual(byName.worklog_weekly_finalize.inputSchema.properties.draft.properties.sections.minItems, 5);
+  assert.deepEqual(byName.worklog_weekly_submit.inputSchema.required, ["workspacePath", "operationId", "weeklyReportId"]);
+
+  const skill = await readFile(path.resolve(import.meta.dirname, "../skills/worklog-weekly/SKILL.md"), "utf8");
+  assert.match(skill, /^---\nname: worklog-weekly\n/);
+  assert.match(skill, /worklog_weekly_prepare/);
+  assert.match(skill, /MISSING_CONFIRMED_DAILIES/);
+  assert.match(skill, /worklog_weekly_submit/);
+  assert.match(skill, /explicitly asks|明确/);
+
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-weekly-cli-"));
+  const service = createWorklogService();
+  await service.initializeWorkspace({ workspacePath });
+  const daily = await createConfirmedDaily(service, workspacePath, 301, "2026-08-13", "从本地入口生成周报。");
+  const preparedCall = await callCli(["weekly-prepare", "--input", "-"], {
+    workspacePath,
+    operationId: "weekly-cli-prepare",
+    weekContainingDate: "2026-08-13",
+    timezone: "Asia/Shanghai",
+    strategyVersion: "weekly-v1",
+    skippedLogDates: ["2026-08-10", "2026-08-11", "2026-08-12", "2026-08-14", "2026-08-15", "2026-08-16"]
+  });
+  assert.equal(preparedCall.exitCode, 0, preparedCall.stderr);
+  const prepared = JSON.parse(preparedCall.stdout);
+  const finalizedCall = await callCli(["weekly-finalize", "--input", "-"], {
+    workspacePath,
+    operationId: "weekly-cli-finalize",
+    generationId: prepared.generationId,
+    draft: weeklyDraft([daily.dailyDraftId]),
+    conflicts: []
+  });
+  assert.equal(finalizedCall.exitCode, 0, finalizedCall.stderr);
+  const finalized = JSON.parse(finalizedCall.stdout);
+  const submittedCall = await callCli(["weekly-submit", "--input", "-"], {
+    workspacePath,
+    operationId: "weekly-cli-submit",
+    weeklyReportId: finalized.weeklyReportId
+  });
+  assert.equal(submittedCall.exitCode, 0, submittedCall.stderr);
+  assert.equal(JSON.parse(submittedCall.stdout).status, "submitted");
 });

@@ -43,10 +43,20 @@ async function main() {
     result = await service.confirmDaily(await readInput(option(args, "--input")));
   } else if (command === "daily-handle-external") {
     result = await service.handleExternalDaily(await readInput(option(args, "--input")));
+  } else if (command === "weekly-prepare") {
+    result = await service.prepareWeekly(await readInput(option(args, "--input")));
+  } else if (command === "weekly-finalize") {
+    result = await service.finalizeWeekly(await readInput(option(args, "--input")));
+  } else if (command === "weekly-list-versions") {
+    result = await service.listWeeklyVersions(await readInput(option(args, "--input")));
+  } else if (command === "weekly-edit") {
+    result = await service.editWeekly(await readInput(option(args, "--input")));
+  } else if (command === "weekly-submit") {
+    result = await service.submitWeekly(await readInput(option(args, "--input")));
   } else {
     throw new WorklogError(
       "INVALID_COMMAND",
-      "用法：worklog initialize [--workspace PATH] [--library PATH] | worklog <include|daily-prepare|daily-save-batch|daily-finalize|daily-list-versions|daily-edit|daily-confirm|daily-handle-external> --input <FILE|->"
+      "用法：worklog initialize [--workspace PATH] [--library PATH] | worklog <include|daily-prepare|daily-save-batch|daily-finalize|daily-list-versions|daily-edit|daily-confirm|daily-handle-external|weekly-prepare|weekly-finalize|weekly-list-versions|weekly-edit|weekly-submit> --input <FILE|->"
     );
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);

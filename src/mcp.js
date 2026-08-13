@@ -57,6 +57,39 @@ const draftSchema = {
   additionalProperties: false
 };
 
+const weeklyDraftSchema = {
+  type: "object",
+  properties: {
+    sections: {
+      type: "array",
+      minItems: 5,
+      maxItems: 5,
+      items: {
+        type: "object",
+        properties: {
+          heading: { type: "string", enum: ["本周完成", "关键进展", "问题与风险", "下周计划", "个人思考与方法沉淀"] },
+          entries: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                text: { type: "string", minLength: 1 },
+                evidenceDailyDraftIds: { type: "array", minItems: 1, items: { type: "string" } }
+              },
+              required: ["text", "evidenceDailyDraftIds"],
+              additionalProperties: false
+            }
+          }
+        },
+        required: ["heading", "entries"],
+        additionalProperties: false
+      }
+    }
+  },
+  required: ["sections"],
+  additionalProperties: false
+};
+
 const tools = [
   {
     name: "worklog_initialize",
@@ -254,6 +287,93 @@ const tools = [
       required: ["workspacePath", "operationId", "dailyDraftId", "action"],
       additionalProperties: false
     }
+  },
+  {
+    name: "worklog_weekly_prepare",
+    description: "按本地时区定位周一至周日，并读取本周当前已确认日报成稿。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        operationId: { type: "string" },
+        weekContainingDate: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+        timezone: { type: "string" },
+        strategyVersion: { type: "string" },
+        modelId: { type: "string", default: "unknown" },
+        skippedLogDates: { type: "array", items: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" } }
+      },
+      required: ["workspacePath", "operationId", "weekContainingDate", "timezone", "strategyVersion"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "worklog_weekly_finalize",
+    description: "校验冲突和五个固定栏目，并保存新的不可变周报草稿。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        operationId: { type: "string" },
+        generationId: { type: "string" },
+        draft: weeklyDraftSchema,
+        conflicts: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              description: { type: "string", minLength: 1 },
+              userConfirmed: { const: true }
+            },
+            required: ["description", "userConfirmed"],
+            additionalProperties: false
+          }
+        }
+      },
+      required: ["workspacePath", "operationId", "generationId", "draft", "conflicts"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "worklog_weekly_list_versions",
+    description: "列出目标周版本，并持续返回所有尚未提交的周报。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        weekContainingDate: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" }
+      },
+      required: ["workspacePath", "weekContainingDate"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "worklog_weekly_edit",
+    description: "从任意周报版本创建新的待提交草稿，不覆盖已提交版本。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        operationId: { type: "string" },
+        weeklyReportId: { type: "string" },
+        markdown: { type: "string", minLength: 1 }
+      },
+      required: ["workspacePath", "operationId", "weeklyReportId", "markdown"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "worklog_weekly_submit",
+    description: "在用户明确触发后提交并锁定一个周报草稿版本。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        operationId: { type: "string" },
+        weeklyReportId: { type: "string" }
+      },
+      required: ["workspacePath", "operationId", "weeklyReportId"],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -275,6 +395,11 @@ async function callTool(name, args) {
   if (name === "worklog_daily_edit") return service.editDaily(args);
   if (name === "worklog_daily_confirm") return service.confirmDaily(args);
   if (name === "worklog_daily_handle_external") return service.handleExternalDaily(args);
+  if (name === "worklog_weekly_prepare") return service.prepareWeekly(args);
+  if (name === "worklog_weekly_finalize") return service.finalizeWeekly(args);
+  if (name === "worklog_weekly_list_versions") return service.listWeeklyVersions(args);
+  if (name === "worklog_weekly_edit") return service.editWeekly(args);
+  if (name === "worklog_weekly_submit") return service.submitWeekly(args);
   throw new WorklogError("TOOL_NOT_FOUND", `未知工具：${name}`);
 }
 

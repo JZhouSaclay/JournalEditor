@@ -1,6 +1,6 @@
 # Codex 工作日志助手
 
-当前版本实现工作区日志库初始化、源会话纳入持久化、结构化日报明细，以及日报 Markdown 的生成、审核、编辑、确认和外部修改保护，并提供 `$worklog-add` 和 `$worklog-daily` 两个技能入口。运行时仅依赖 Node.js 20 或更高版本。
+当前版本实现工作区日志库初始化、源会话纳入持久化、结构化日报明细，以及日报和周报 Markdown 的生成、审核、编辑、确认或提交，并提供 `$worklog-add`、`$worklog-daily` 和 `$worklog-weekly` 三个技能入口。运行时仅依赖 Node.js 20 或更高版本。
 
 ## `$worklog-add` 技能
 
@@ -16,6 +16,12 @@
 
 生成后可以查看指定日志日的完整版本历史。人工编辑和重新生成都会创建新草稿；用户明确确认一个版本后，它成为该日志日唯一的当前成稿，原当前成稿变为已取代。外部编辑器改动 Markdown 后，后续编辑或确认会因哈希不一致而停止；用户可以把磁盘内容导入为新草稿，或另存为独立副本。
 
+## `$worklog-weekly` 技能
+
+调用 `$worklog-weekly` 从用户本地自然周（周一至周日）的当前已确认日报生成周报。缺少确认日报时会列出具体日期，用户可以先补齐，或明确选择跳过；系统不会静默遗漏。
+
+周报固定包含本周完成、关键进展、问题与风险、下周计划、个人思考与方法沉淀。无明确修正关系的跨日报冲突必须由用户确认。生成结果始终是待提交草稿，只有用户明确要求后才会提交并锁定；编辑已提交周报会产生新的待提交修订版，所有待提交周报会持续出现在版本查询中。
+
 ## MCP 服务
 
 将下列命令注册为本地 stdio MCP 服务：
@@ -24,7 +30,7 @@
 node /absolute/path/to/JournalEditor/src/mcp.js
 ```
 
-服务提供九个工具：
+服务提供十四个工具：
 
 - `worklog_initialize`：初始化或定位工作区日志库。
 - `worklog_include`：以结构化请求保存源会话纳入快照。
@@ -35,6 +41,11 @@ node /absolute/path/to/JournalEditor/src/mcp.js
 - `worklog_daily_edit`：从既有版本和完整正文创建新的编辑草稿。
 - `worklog_daily_confirm`：确认当前成稿，并取代该日志日之前的当前版本。
 - `worklog_daily_handle_external`：把外部修改导入为新草稿或另存副本。
+- `worklog_weekly_prepare`：定位自然周并读取当前已确认日报。
+- `worklog_weekly_finalize`：校验固定栏目和冲突后保存周报草稿。
+- `worklog_weekly_list_versions`：读取周报版本并列出所有待提交周报。
+- `worklog_weekly_edit`：从任意周报版本创建新的待提交草稿。
+- `worklog_weekly_submit`：仅在用户明确触发后提交并锁定周报。
 
 ## 本地降级入口
 
@@ -92,6 +103,16 @@ node src/cli.js daily-handle-external --input external.json
 准备结果返回 `generationId` 和首个批次。每次保存批次后只处理返回的 `nextBatch`；状态变为 `ready` 后才能提交成稿。成功结果返回版本号、Markdown 路径和校验和。
 
 审核、编辑、确认和外部修改处理命令与同名 MCP 工具使用相同的 JSON 请求。所有改变状态的请求都需要稳定 `operationId`。外部修改处理的 `action` 为 `import` 或 `save_copy`。
+
+周报命令同样复用 MCP 契约：
+
+```sh
+node src/cli.js weekly-prepare --input prepare.json
+node src/cli.js weekly-finalize --input draft.json
+node src/cli.js weekly-list-versions --input history.json
+node src/cli.js weekly-edit --input edit.json
+node src/cli.js weekly-submit --input submit.json
+```
 
 默认日志库位于工作区的 `.codex-logs/`，工作区配置位于 `.codex-worklog.json`。初始化后应按项目需要手动把这两个本地路径加入忽略规则。
 

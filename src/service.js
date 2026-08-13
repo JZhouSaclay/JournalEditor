@@ -17,6 +17,7 @@ const CONFIG_FILE = ".codex-worklog.json";
 const DEFAULT_LIBRARY = ".codex-logs";
 const SCHEMA_VERSION = 1;
 const WORK_ITEM_SECTIONS = new Set(["content", "results", "thoughts", "risks", "nextSteps"]);
+const WEEKLY_SECTION_HEADINGS = ["本周完成", "关键进展", "问题与风险", "下周计划", "个人思考与方法沉淀"];
 
 function stableJson(value) {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
@@ -139,6 +140,32 @@ function requireLogDate(value) {
   }
 }
 
+function requireTimezone(value) {
+  requireString(value, "timezone");
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value }).format();
+  } catch {
+    throw new WorklogError("INVALID_REQUEST", "timezone 必须是有效的 IANA 时区", { field: "timezone" });
+  }
+}
+
+function addCalendarDays(logDate, days) {
+  const date = new Date(`${logDate}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function resolveWeek(logDate) {
+  requireLogDate(logDate);
+  const day = new Date(`${logDate}T00:00:00Z`).getUTCDay();
+  const weekStart = addCalendarDays(logDate, -(day === 0 ? 6 : day - 1));
+  return {
+    weekStart,
+    weekEnd: addCalendarDays(weekStart, 6),
+    logDates: Array.from({ length: 7 }, (_, index) => addCalendarDays(weekStart, index))
+  };
+}
+
 function publicStatement(statement) {
   return {
     statementId: statement.statement_id,
@@ -227,6 +254,38 @@ function publicDailyDraft(draft, libraryPath, content, externallyModified) {
   };
 }
 
+function renderWeeklyMarkdown(weekStart, weekEnd, draft) {
+  const sections = draft.sections.map((section) => {
+    const entries = section.entries.length > 0
+      ? section.entries.map((entry) => `- ${entry.text}`).join("\n")
+      : "- 无";
+    return `## ${section.heading}\n\n${entries}`;
+  });
+  return `# ${weekStart} 至 ${weekEnd} 周报\n\n${sections.join("\n\n")}\n`;
+}
+
+function publicWeeklyReport(report, libraryPath, content, externallyModified) {
+  return {
+    weeklyReportId: report.weekly_report_id,
+    weekStart: report.week_start,
+    weekEnd: report.week_end,
+    timezone: report.timezone,
+    version: report.version,
+    status: report.status,
+    markdownPath: path.join(libraryPath, report.markdown_path),
+    checksum: report.content_hash,
+    content,
+    externallyModified,
+    dailyDraftIds: report.daily_draft_ids,
+    skippedLogDates: report.skipped_log_dates ?? [],
+    ...(report.generation_id ? { generationId: report.generation_id } : {}),
+    ...(report.based_on_weekly_report_id ? { basedOnWeeklyReportId: report.based_on_weekly_report_id } : {}),
+    ...(report.origin ? { origin: report.origin } : {}),
+    createdAt: report.created_at,
+    ...(report.submitted_at ? { submittedAt: report.submitted_at } : {})
+  };
+}
+
 function publicBatch(batch, snapshots, sources) {
   return {
     batchId: batch.batch_id,
@@ -300,6 +359,8 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
       await atomicWriteJson(path.join(libraryPath, "work-items.json"), []);
       await atomicWriteJson(path.join(libraryPath, "daily-drafts.json"), []);
       await atomicWriteJson(path.join(libraryPath, "daily-generations.json"), []);
+      await atomicWriteJson(path.join(libraryPath, "weekly-reports.json"), []);
+      await atomicWriteJson(path.join(libraryPath, "weekly-generations.json"), []);
       await atomicWriteJson(configPath, { workspace_id: workspaceId, library_path: configuredLibraryPath });
       return { workspaceId, libraryPath, created: true };
     });
@@ -1028,6 +1089,282 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
     });
   }
 
+  async function prepareWeekly(request = {}) {
+    for (const field of ["workspacePath", "operationId", "timezone", "strategyVersion"]) requireString(request[field], field);
+    requireTimezone(request.timezone);
+    const { weekStart, weekEnd, logDates } = resolveWeek(request.weekContainingDate);
+    const skippedLogDates = request.skippedLogDates ?? [];
+    if (!Array.isArray(skippedLogDates) || skippedLogDates.some((date) => !logDates.includes(date))) {
+      throw new WorklogError("INVALID_REQUEST", "skippedLogDates 只能包含目标自然周内的日期", { field: "skippedLogDates" });
+    }
+    const uniqueSkippedLogDates = [...new Set(skippedLogDates)].sort();
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const fingerprint = operationFingerprint("prepare_weekly", workspaceId, request, {
+      weekStart,
+      weekEnd,
+      skippedLogDates: uniqueSkippedLogDates,
+      modelId: request.modelId ?? "unknown"
+    });
+
+    return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
+      const operationsPath = path.join(libraryPath, "operations.json");
+      const generationsPath = path.join(libraryPath, "weekly-generations.json");
+      const operations = await readJson(operationsPath, []);
+      const prior = operations.find((operation) => operation.operation_id === request.operationId && operation.type === "prepare_weekly");
+      const duplicate = duplicateResult(prior, fingerprint, request.operationId);
+      if (duplicate) return duplicate;
+      const drafts = await readJson(path.join(libraryPath, "daily-drafts.json"), []);
+      const confirmedByDate = new Map(drafts
+        .filter((draft) => draft.status === "confirmed" && logDates.includes(draft.log_date))
+        .map((draft) => [draft.log_date, draft]));
+      const missingLogDates = logDates.filter((date) => !confirmedByDate.has(date) && !uniqueSkippedLogDates.includes(date));
+      if (missingLogDates.length > 0) {
+        throw new WorklogError("MISSING_CONFIRMED_DAILIES", "目标自然周缺少当前已确认日报；请补齐或明确跳过", {
+          weekStart,
+          weekEnd,
+          missingLogDates
+        });
+      }
+      const inputs = [];
+      for (const logDate of logDates) {
+        const draft = confirmedByDate.get(logDate);
+        if (!draft) continue;
+        const markdownPath = path.join(libraryPath, draft.markdown_path);
+        const content = await readFile(markdownPath, "utf8");
+        const actualHash = hashText(content);
+        if (actualHash !== draft.content_hash) {
+          throw new WorklogError("EXTERNAL_MODIFICATION", "当前已确认日报 Markdown 已被外部修改；周报生成已停止", {
+            dailyDraftId: draft.daily_draft_id,
+            logDate,
+            markdownPath,
+            expectedChecksum: draft.content_hash,
+            actualChecksum: actualHash
+          });
+        }
+        inputs.push({
+          logDate,
+          dailyDraftId: draft.daily_draft_id,
+          version: draft.version,
+          checksum: draft.content_hash,
+          content
+        });
+      }
+      if (inputs.length === 0) {
+        throw new WorklogError("NO_CONFIRMED_DAILIES", "目标自然周没有可用于生成周报的当前已确认日报", { weekStart, weekEnd });
+      }
+      const createdAt = now().toISOString();
+      const generation = {
+        generation_id: randomUUID(),
+        type: "weekly",
+        week_start: weekStart,
+        week_end: weekEnd,
+        timezone: request.timezone,
+        input_daily_draft_ids: inputs.map((input) => input.dailyDraftId),
+        input_hash: hash(inputs.map(({ dailyDraftId, checksum }) => ({ dailyDraftId, checksum }))),
+        skipped_log_dates: uniqueSkippedLogDates,
+        strategy_version: request.strategyVersion,
+        model_id: request.modelId ?? "unknown",
+        status: "ready",
+        validation_results: [],
+        created_at: createdAt,
+        output_version: null
+      };
+      const generations = await readJson(generationsPath, []);
+      generations.push(generation);
+      const result = {
+        workspaceId,
+        generationId: generation.generation_id,
+        weekStart,
+        weekEnd,
+        timezone: request.timezone,
+        inputs,
+        skippedLogDates: uniqueSkippedLogDates,
+        inputHash: generation.input_hash,
+        duplicate: false
+      };
+      operations.push({ operation_id: request.operationId, type: "prepare_weekly", input_fingerprint: fingerprint, result, completed_at: createdAt });
+      await atomicWriteJson(generationsPath, generations);
+      await atomicWriteJson(operationsPath, operations);
+      return result;
+    });
+  }
+
+  async function finalizeWeekly(request = {}) {
+    for (const field of ["workspacePath", "operationId", "generationId"]) requireString(request[field], field);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const fingerprint = operationFingerprint("finalize_weekly", workspaceId, request);
+
+    return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
+      const operationsPath = path.join(libraryPath, "operations.json");
+      const generationsPath = path.join(libraryPath, "weekly-generations.json");
+      const reportsPath = path.join(libraryPath, "weekly-reports.json");
+      const operations = await readJson(operationsPath, []);
+      const prior = operations.find((operation) => operation.operation_id === request.operationId && operation.type === "finalize_weekly");
+      const duplicate = duplicateResult(prior, fingerprint, request.operationId);
+      if (duplicate) return duplicate;
+      const generations = await readJson(generationsPath, []);
+      const generation = generations.find((item) => item.generation_id === request.generationId);
+      if (!generation) throw new WorklogError("GENERATION_NOT_FOUND", "指定的周报生成记录不存在", { generationId: request.generationId });
+      if (generation.status !== "ready") {
+        throw new WorklogError("GENERATION_INCOMPLETE", "周报生成记录不处于可成稿状态", { status: generation.status });
+      }
+      if (!request.draft || !Array.isArray(request.draft.sections)) {
+        throw new WorklogError("INVALID_GENERATION_OUTPUT", "draft.sections 必须是数组");
+      }
+      const headings = request.draft.sections.map((section) => section.heading);
+      if (headings.length !== WEEKLY_SECTION_HEADINGS.length || WEEKLY_SECTION_HEADINGS.some((heading, index) => headings[index] !== heading)) {
+        throw new WorklogError("INVALID_GENERATION_OUTPUT", "周报必须按规定顺序包含五个栏目", { requiredHeadings: WEEKLY_SECTION_HEADINGS });
+      }
+      const allowedDraftIds = new Set(generation.input_daily_draft_ids);
+      for (const section of request.draft.sections) {
+        if (!Array.isArray(section.entries)) throw new WorklogError("INVALID_GENERATION_OUTPUT", "周报栏目 entries 必须是数组");
+        for (const entry of section.entries) {
+          requireGeneratedString(entry.text, "draft.sections[].entries[].text");
+          if (!Array.isArray(entry.evidenceDailyDraftIds) || entry.evidenceDailyDraftIds.length === 0 || entry.evidenceDailyDraftIds.some((id) => !allowedDraftIds.has(id))) {
+            throw new WorklogError("INVALID_GENERATION_OUTPUT", "周报每条陈述必须关联本次生成使用的日报成稿版本");
+          }
+        }
+      }
+      if (!Array.isArray(request.conflicts)) {
+        throw new WorklogError("INVALID_GENERATION_OUTPUT", "conflicts 必须是数组；没有冲突时传空数组");
+      }
+      for (const conflict of request.conflicts) {
+        requireGeneratedString(conflict.description, "conflicts[].description");
+        if (conflict.userConfirmed !== true) {
+          throw new WorklogError("GENERATION_BLOCKED", "跨日报冲突必须由用户明确确认后才能生成周报", { conflict: conflict.description });
+        }
+      }
+      const reports = await readJson(reportsPath, []);
+      const version = reports.filter((report) => report.week_start === generation.week_start)
+        .reduce((maximum, report) => Math.max(maximum, report.version), 0) + 1;
+      const markdown = renderWeeklyMarkdown(generation.week_start, generation.week_end, request.draft);
+      const relativePath = path.join("reports", "weekly", generation.week_start, `v${version}.md`);
+      const markdownPath = path.join(libraryPath, relativePath);
+      await atomicCreateText(markdownPath, markdown);
+      const createdAt = now().toISOString();
+      const report = {
+        weekly_report_id: randomUUID(),
+        week_start: generation.week_start,
+        week_end: generation.week_end,
+        timezone: generation.timezone,
+        version,
+        status: "draft",
+        markdown_path: relativePath,
+        content_hash: hashText(markdown),
+        generation_id: generation.generation_id,
+        daily_draft_ids: generation.input_daily_draft_ids,
+        skipped_log_dates: generation.skipped_log_dates,
+        created_at: createdAt
+      };
+      reports.push(report);
+      generation.status = "completed";
+      generation.output_version = version;
+      generation.output_checksum = report.content_hash;
+      generation.completed_at = createdAt;
+      generation.validation_results.push({ stage: "finalize", valid: true, checked_at: createdAt });
+      const result = { ...publicWeeklyReport(report, libraryPath, markdown, false), duplicate: false };
+      operations.push({ operation_id: request.operationId, type: "finalize_weekly", input_fingerprint: fingerprint, result, completed_at: createdAt });
+      await atomicWriteJson(reportsPath, reports);
+      await atomicWriteJson(generationsPath, generations);
+      await atomicWriteJson(operationsPath, operations);
+      return result;
+    });
+  }
+
+  async function listWeeklyVersions(request = {}) {
+    requireString(request.workspacePath, "workspacePath");
+    const { weekStart, weekEnd } = resolveWeek(request.weekContainingDate);
+    const { libraryPath } = await locateWorkspace(request.workspacePath);
+    const reports = await readJson(path.join(libraryPath, "weekly-reports.json"), []);
+    const hydrate = async (report) => {
+      const content = await readFile(path.join(libraryPath, report.markdown_path), "utf8");
+      return publicWeeklyReport(report, libraryPath, content, hashText(content) !== report.content_hash);
+    };
+    const versions = await Promise.all(reports.filter((report) => report.week_start === weekStart)
+      .sort((left, right) => right.version - left.version).map(hydrate));
+    const pendingReports = await Promise.all(reports.filter((report) => report.status === "draft")
+      .sort((left, right) => right.created_at.localeCompare(left.created_at)).map(hydrate));
+    return { weekStart, weekEnd, versions, pendingReports };
+  }
+
+  async function editWeekly(request = {}) {
+    for (const field of ["workspacePath", "operationId", "weeklyReportId", "markdown"]) requireString(request[field], field);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const fingerprint = operationFingerprint("edit_weekly", workspaceId, request);
+    return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
+      const operationsPath = path.join(libraryPath, "operations.json");
+      const reportsPath = path.join(libraryPath, "weekly-reports.json");
+      const operations = await readJson(operationsPath, []);
+      const prior = operations.find((operation) => operation.operation_id === request.operationId && operation.type === "edit_weekly");
+      const duplicate = duplicateResult(prior, fingerprint, request.operationId);
+      if (duplicate) return duplicate;
+      const reports = await readJson(reportsPath, []);
+      const source = reports.find((report) => report.weekly_report_id === request.weeklyReportId);
+      if (!source) throw new WorklogError("WEEKLY_REPORT_NOT_FOUND", "指定的周报版本不存在", { weeklyReportId: request.weeklyReportId });
+      const sourcePath = path.join(libraryPath, source.markdown_path);
+      const sourceContent = await readFile(sourcePath, "utf8");
+      const actualHash = hashText(sourceContent);
+      if (actualHash !== source.content_hash) {
+        throw new WorklogError("EXTERNAL_MODIFICATION", "周报 Markdown 已被外部修改；编辑已停止", { weeklyReportId: source.weekly_report_id, markdownPath: sourcePath });
+      }
+      const version = reports.filter((report) => report.week_start === source.week_start)
+        .reduce((maximum, report) => Math.max(maximum, report.version), 0) + 1;
+      const relativePath = path.join("reports", "weekly", source.week_start, `v${version}.md`);
+      const markdownPath = path.join(libraryPath, relativePath);
+      await atomicCreateText(markdownPath, request.markdown);
+      const createdAt = now().toISOString();
+      const report = {
+        ...source,
+        weekly_report_id: randomUUID(),
+        version,
+        status: "draft",
+        markdown_path: relativePath,
+        content_hash: hashText(request.markdown),
+        based_on_weekly_report_id: source.weekly_report_id,
+        origin: "edit",
+        created_at: createdAt
+      };
+      delete report.submitted_at;
+      reports.push(report);
+      const result = { ...publicWeeklyReport(report, libraryPath, request.markdown, false), duplicate: false };
+      operations.push({ operation_id: request.operationId, type: "edit_weekly", input_fingerprint: fingerprint, result, completed_at: createdAt });
+      await atomicWriteJson(reportsPath, reports);
+      await atomicWriteJson(operationsPath, operations);
+      return result;
+    });
+  }
+
+  async function submitWeekly(request = {}) {
+    for (const field of ["workspacePath", "operationId", "weeklyReportId"]) requireString(request[field], field);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const fingerprint = operationFingerprint("submit_weekly", workspaceId, request);
+    return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
+      const operationsPath = path.join(libraryPath, "operations.json");
+      const reportsPath = path.join(libraryPath, "weekly-reports.json");
+      const operations = await readJson(operationsPath, []);
+      const prior = operations.find((operation) => operation.operation_id === request.operationId && operation.type === "submit_weekly");
+      const duplicate = duplicateResult(prior, fingerprint, request.operationId);
+      if (duplicate) return duplicate;
+      const reports = await readJson(reportsPath, []);
+      const target = reports.find((report) => report.weekly_report_id === request.weeklyReportId);
+      if (!target) throw new WorklogError("WEEKLY_REPORT_NOT_FOUND", "指定的周报版本不存在", { weeklyReportId: request.weeklyReportId });
+      if (target.status !== "draft") throw new WorklogError("INVALID_WEEKLY_STATUS", "只有待提交草稿可以提交", { status: target.status });
+      const markdownPath = path.join(libraryPath, target.markdown_path);
+      const content = await readFile(markdownPath, "utf8");
+      if (hashText(content) !== target.content_hash) {
+        throw new WorklogError("EXTERNAL_MODIFICATION", "周报 Markdown 已被外部修改；提交已停止", { weeklyReportId: target.weekly_report_id, markdownPath });
+      }
+      const submittedAt = now().toISOString();
+      target.status = "submitted";
+      target.submitted_at = submittedAt;
+      const result = { ...publicWeeklyReport(target, libraryPath, content, false), duplicate: false };
+      operations.push({ operation_id: request.operationId, type: "submit_weekly", input_fingerprint: fingerprint, result, completed_at: submittedAt });
+      await atomicWriteJson(reportsPath, reports);
+      await atomicWriteJson(operationsPath, operations);
+      return result;
+    });
+  }
+
   return {
     initializeWorkspace,
     includeSession,
@@ -1038,6 +1375,11 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
     editDaily,
     confirmDaily,
     handleExternalDaily,
+    prepareWeekly,
+    finalizeWeekly,
+    listWeeklyVersions,
+    editWeekly,
+    submitWeekly,
     locateWorkspace
   };
 }
