@@ -207,16 +207,28 @@
     .layer-workspace .manager-label, .layer-workspace .manager-foot { color: #5f7185; }
     .layer-workspace .manager-nav, .layer-workspace .tree-toggle { color: var(--ink); }
     .layer-workspace .manager-nav:hover, .layer-workspace .manager-nav.active { background: #e4edf7; color: var(--ink); }
-    .layer-workspace .panel { border-right: 0; }
+    .layer-workspace .panel { position: relative; border-right: 0; }
     .layer-detail { background: var(--paper); border-right: 0; box-shadow: 12px 0 30px rgba(25,51,80,.06); z-index: 2; }
     .layer-detail .panel-head, .layer-detail .panel-foot { background: var(--paper); border: 0; }
     .layer-report { background: var(--paper); border-right: 0; box-shadow: -14px 0 34px rgba(25,51,80,.09); z-index: 3; }
     .layer-report .panel-head, .layer-report .panel-foot { background: var(--paper); border: 0; }
-    .layer-report .panel-body { background: var(--paper); padding-inline: 24px; }
+    .layer-report .panel-body { background: var(--paper); padding: 24px 24px 112px; }
+    .layer-detail .panel-body { padding-bottom: 112px; }
     .layer-workspace .section-title, .layer-workspace .markdown h2 { border-color: #d1dbe5; }
     .layer-workspace .work-list { gap: 9px; }
     .layer-workspace .work-item { padding: 12px 14px; border-top: 0; border-radius: 6px; background: rgba(255,255,255,.34); }
     .layer-workspace .week-card { border: 0; border-radius: 6px; background: rgba(255,255,255,.42); }
+    .layer-workspace .panel-foot { position: absolute; left: 16px; right: 16px; bottom: 14px; z-index: 4; min-height: 0; padding: 0; border: 0; background: transparent; box-shadow: none; pointer-events: none; }
+    .layer-workspace .panel-foot .eyebrow, .layer-workspace .liquid-actions { pointer-events: auto; }
+    .layer-workspace .liquid-actions { --glass-x: 50%; --glass-y: 0%; position: relative; isolation: isolate; padding: 5px; gap: 2px; overflow: hidden; border: 1px solid rgba(255,255,255,.78); border-radius: 16px; background: rgba(255,255,255,.16); box-shadow: inset 0 1.5px 0 rgba(255,255,255,.96), inset 0 -1.5px 0 rgba(62,89,121,.16), inset 1px 0 0 rgba(255,255,255,.48), inset -1px 0 0 rgba(75,104,136,.1), 0 16px 34px rgba(28,54,83,.18), 0 3px 8px rgba(28,54,83,.1); backdrop-filter: blur(14px) saturate(185%) contrast(106%) brightness(1.08); -webkit-backdrop-filter: blur(14px) saturate(185%) contrast(106%) brightness(1.08); }
+    .layer-workspace .detail-actions { width: 110px; display: grid; grid-template-columns: 1fr; margin-left: auto; }
+    .layer-workspace .liquid-actions::before { content: ""; position: absolute; inset: 0; z-index: 0; background: radial-gradient(ellipse 55% 130% at var(--glass-x) var(--glass-y), rgba(255,255,255,.94) 0, rgba(217,238,255,.28) 28%, transparent 70%); opacity: .72; pointer-events: none; transition: opacity .18s ease; }
+    .layer-workspace .liquid-actions::after { content: ""; position: absolute; inset: 1px; z-index: 2; border-radius: 14px; border-top: 1px solid rgba(255,255,255,.88); border-bottom: 1px solid rgba(64,91,123,.1); box-shadow: inset 0 8px 14px rgba(255,255,255,.08), inset 0 -7px 13px rgba(79,111,145,.05); pointer-events: none; }
+    .layer-workspace .liquid-actions .btn { position: relative; z-index: 1; width: 100%; min-width: 0; min-height: 42px; padding: 7px; border-color: transparent; border-radius: 12px; background: transparent; box-shadow: none; transition: transform .18s ease, background-color .18s ease, box-shadow .18s ease; }
+    .layer-workspace .liquid-actions .btn + .btn::before { content: ""; position: absolute; left: -2px; top: 10px; bottom: 10px; width: 1px; background: rgba(83,111,141,.16); }
+    .layer-workspace .liquid-actions .btn:hover { transform: scale(1.025); background: rgba(255,255,255,.28); box-shadow: inset 0 1px 0 rgba(255,255,255,.78), inset 0 -1px 0 rgba(72,101,134,.08), 0 6px 14px rgba(39,68,101,.11); }
+    .layer-workspace .liquid-actions .btn.primary { border-color: rgba(255,255,255,.5); background: rgba(34,102,235,.76); box-shadow: inset 0 1px 0 rgba(255,255,255,.62), inset 0 -1px 0 rgba(10,55,152,.38), 0 7px 16px rgba(37,99,235,.25); backdrop-filter: blur(10px) saturate(190%); -webkit-backdrop-filter: blur(10px) saturate(190%); }
+    .layer-workspace .liquid-actions .btn.primary:hover { background: rgba(34,102,235,.84); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), inset 0 -1px 0 rgba(10,55,152,.32), 0 10px 22px rgba(37,99,235,.31); }
 
     @media (max-width: 900px) {
       .screen { padding: 10px 10px 22px; }
@@ -227,6 +239,8 @@
       .workspace .panel-body { overflow: visible; }
       .layer-workspace { height: auto; grid-template-columns: 1fr; }
       .layer-workspace .manager, .layer-detail, .layer-report { min-height: 280px; }
+      .layer-workspace .panel-foot { left: 12px; right: 12px; bottom: 12px; }
+      .layer-workspace .detail-actions { width: 110px; }
       .manager, .folio-left, .console-panel, .track-main { border-right: 0; border-bottom: 2px solid #66706b; }
       .folio-body, .console-scroll, .track-copy, .track-list { overflow: visible; }
       .console-rail { min-height: 66px; flex-direction: row; align-items: center; gap: 15px; }
@@ -246,6 +260,10 @@
       .track-metrics { grid-template-columns: 1fr; }
       .track-metrics div { border-right: 0; border-bottom: 1px solid var(--ink); }
       .week-track-days { gap: 5px; }
+      .layer-workspace .report-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .layer-workspace .panel-foot .btn { transition: none; }
     }
   </style>
 </head>
@@ -305,7 +323,8 @@
       if (state.editing) return `<div class="toolbar"><button class="btn" data-action="cancel-edit">取消</button><button class="btn primary" data-action="save-edit">${icons.check}保存为 v00${state.version + 1}</button></div>`;
       return `<div class="toolbar"><button class="btn" data-action="edit">${icons.edit}编辑</button><button class="btn" data-action="regenerate">${icons.refresh}重新生成</button><button class="btn primary" data-action="confirm">${icons.check}${state.confirmed ? '已确认' : '确认成稿'}</button></div>`;
     }
-    function reportActions() { if (state.editing) return `<div class="report-actions"><button class="btn" data-action="versions">版本</button><button class="btn" data-action="cancel-edit">取消编辑</button><button class="btn primary" data-action="save-edit">${icons.check}保存 v00${state.version + 1}</button><button class="btn" disabled>确认成稿</button></div>`; return `<div class="report-actions"><button class="btn" data-action="versions">版本</button><button class="btn" data-action="edit">${icons.edit}编辑</button><button class="btn" data-action="regenerate">${icons.refresh}重新生成</button><button class="btn primary" data-action="confirm">${icons.check}${state.confirmed ? '已确认' : '确认成稿'}</button></div>`; }
+    function reportActions() { if (state.editing) return `<div class="report-actions liquid-actions"><button class="btn" data-action="versions">版本</button><button class="btn" data-action="cancel-edit">取消编辑</button><button class="btn primary" data-action="save-edit">${icons.check}保存 v00${state.version + 1}</button><button class="btn" disabled>确认成稿</button></div>`; return `<div class="report-actions liquid-actions"><button class="btn" data-action="versions">版本</button><button class="btn" data-action="edit">${icons.edit}编辑</button><button class="btn" data-action="regenerate">${icons.refresh}重新生成</button><button class="btn primary" data-action="confirm">${icons.check}${state.confirmed ? '已确认' : '确认成稿'}</button></div>`; }
+    function detailAction() { return `<div class="detail-actions liquid-actions"><button class="btn" data-action="external-change">${icons.external}检查磁盘</button></div>`; }
     function openVersions() { document.getElementById('drawerList').innerHTML = `<button class="drawer-version current"><strong>v00${state.version} · ${state.confirmed ? '当前成稿' : '当前草稿'}</strong><span class="tiny dim">刚刚 · 当前查看</span></button><button class="drawer-version"><strong>v002 · 已取代</strong><span class="tiny dim">今天 14:32 · 人工编辑</span></button><button class="drawer-version"><strong>v001 · 初次生成</strong><span class="tiny dim">今天 13:08 · Codex 生成</span></button>`; document.getElementById('versionDrawer').classList.add('open'); }
     function reportContent() { return state.editing ? `<textarea aria-label="报告正文">${state.text.replace(/</g,'&lt;')}</textarea>` : `<article class="markdown">${preview()}</article>`; }
     function styleSwitch() { const style = currentStyle(); return `<div class="manager-section"><div class="manager-label">显示风格</div><div class="style-switch" role="group" aria-label="显示风格"><button class="${style === 'classic' ? 'active' : ''}" data-style="classic" aria-pressed="${style === 'classic'}">Classic</button><button class="${style === 'modern' ? 'active' : ''}" data-style="modern" aria-pressed="${style === 'modern'}">Modern</button></div></div>`; }
@@ -330,7 +349,7 @@
     function versionStrip() { return `<div class="version-strip"><span class="current">v00${state.version} ${state.confirmed ? '当前成稿' : '当前草稿'}</span><span>v002 已取代</span><span>v001 初次生成</span></div>`; }
 
     function ClassicStyle() { return `<section class="screen"><div class="workspace layout-a ${state.kind === 'weekly' ? 'weekly' : ''}">${manager()}<section class="panel"><header class="panel-head"><div><span class="eyebrow">01 / ${state.kind === 'daily' ? 'EVIDENCE STREAM' : 'WEEKLY SOURCE SET'}</span><h1>${state.kind === 'daily' ? '整体工作明细' : '周报汇总明细'}</h1></div><span class="mono tiny">${state.kind === 'daily' ? '2026-08-13' : '2026-W33'}</span></header><div class="panel-body">${evidencePanel()}</div><footer class="panel-foot"><span class="eyebrow">SOURCE VERIFIED / LOCAL ONLY</span><button class="btn" data-action="external-change">${icons.external}检查磁盘变更</button></footer></section><section class="panel"><header class="panel-head"><div><span class="eyebrow">02 / ${state.kind === 'daily' ? 'REPORT OUTPUT' : 'WEEKLY REPORT'}</span><h1>${state.kind === 'daily' ? '日报成稿' : '周报成稿'}</h1></div><div>${status()}<div class="eyebrow" style="margin-top:7px;text-align:right">v00${state.version}</div></div></header><div class="panel-body">${reportContent()}</div><footer class="panel-foot">${reportActions()}</footer></section></div></section>`; }
-    function detailComponent(extra = '') { return `<section class="panel ${extra}"><header class="panel-head"><div><span class="eyebrow">01 / ${state.kind === 'daily' ? 'EVIDENCE STREAM' : 'WEEKLY SOURCE SET'}</span><h1>${state.kind === 'daily' ? '整体工作明细' : '周报汇总明细'}</h1></div><span class="mono tiny">${state.kind === 'daily' ? '2026-08-13' : '2026-W33'}</span></header><div class="panel-body">${evidencePanel()}</div><footer class="panel-foot"><span class="eyebrow">SOURCE VERIFIED / LOCAL ONLY</span><button class="btn" data-action="external-change">${icons.external}检查磁盘</button></footer></section>`; }
+    function detailComponent(extra = '') { return `<section class="panel ${extra}"><header class="panel-head"><div><span class="eyebrow">01 / ${state.kind === 'daily' ? 'EVIDENCE STREAM' : 'WEEKLY SOURCE SET'}</span><h1>${state.kind === 'daily' ? '整体工作明细' : '周报汇总明细'}</h1></div><span class="mono tiny">${state.kind === 'daily' ? '2026-08-13' : '2026-W33'}</span></header><div class="panel-body">${evidencePanel()}</div><footer class="panel-foot"><span class="eyebrow">SOURCE VERIFIED / LOCAL ONLY</span>${detailAction()}</footer></section>`; }
     function reportComponent(extra = '') { return `<section class="panel ${extra}"><header class="panel-head"><div><span class="eyebrow">02 / ${state.kind === 'daily' ? 'REPORT OUTPUT' : 'WEEKLY REPORT'}</span><h1>${state.kind === 'daily' ? '日报成稿' : '周报成稿'}</h1></div><div>${status()}<div class="eyebrow" style="margin-top:7px;text-align:right">v00${state.version}</div></div></header><div class="panel-body">${reportContent()}</div><footer class="panel-foot">${reportActions()}</footer></section>`; }
     function ModernStyle() { return `<section class="screen"><div class="layer-workspace ${state.kind === 'weekly' ? 'weekly' : ''}">${manager()}${detailComponent('layer-detail')}${reportComponent('layer-report')}</div></section>`; }
     function render() { document.getElementById('app').innerHTML = currentStyle() === 'modern' ? ModernStyle() : ClassicStyle(); }
@@ -354,6 +373,13 @@
       if (action === 'dismiss-modal') document.getElementById('modal').classList.remove('open');
       if (action === 'save-copy') { document.getElementById('modal').classList.remove('open'); toast('外部文件已另存，不改变当前日报'); }
       if (action === 'import-external') { state.version += 1; state.confirmed = false; document.getElementById('modal').classList.remove('open'); render(); toast(`外部内容已导入为新草稿 v00${state.version}`); }
+    });
+    document.addEventListener('pointermove', event => {
+      const glass = event.target.closest('.layer-workspace .liquid-actions');
+      if (!glass) return;
+      const rect = glass.getBoundingClientRect();
+      glass.style.setProperty('--glass-x', `${Math.round((event.clientX - rect.left) / rect.width * 100)}%`);
+      glass.style.setProperty('--glass-y', `${Math.round((event.clientY - rect.top) / rect.height * 100)}%`);
     });
     document.addEventListener('keydown', event => { if (event.key === 'Escape') { document.getElementById('modal').classList.remove('open'); document.getElementById('versionDrawer').classList.remove('open'); } });
     render();
