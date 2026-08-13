@@ -35,10 +35,18 @@ async function main() {
     result = await service.saveDailyBatch(await readInput(option(args, "--input")));
   } else if (command === "daily-finalize") {
     result = await service.finalizeDaily(await readInput(option(args, "--input")));
+  } else if (command === "daily-list-versions") {
+    result = await service.listDailyVersions(await readInput(option(args, "--input")));
+  } else if (command === "daily-edit") {
+    result = await service.editDaily(await readInput(option(args, "--input")));
+  } else if (command === "daily-confirm") {
+    result = await service.confirmDaily(await readInput(option(args, "--input")));
+  } else if (command === "daily-handle-external") {
+    result = await service.handleExternalDaily(await readInput(option(args, "--input")));
   } else {
     throw new WorklogError(
       "INVALID_COMMAND",
-      "用法：worklog initialize [--workspace PATH] [--library PATH] | worklog <include|daily-prepare|daily-save-batch|daily-finalize> --input <FILE|->"
+      "用法：worklog initialize [--workspace PATH] [--library PATH] | worklog <include|daily-prepare|daily-save-batch|daily-finalize|daily-list-versions|daily-edit|daily-confirm|daily-handle-external> --input <FILE|->"
     );
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);

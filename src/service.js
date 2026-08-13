@@ -30,6 +30,10 @@ function hash(value) {
   return createHash("sha256").update(stableJson(value)).digest("hex");
 }
 
+function hashText(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
 function operationFingerprint(type, workspaceId, request, normalized = {}) {
   const { workspacePath: _workspacePath, operationId: _operationId, ...businessInput } = request;
   return hash({ type, workspaceId, ...businessInput, ...normalized });
@@ -202,6 +206,25 @@ function renderDailyMarkdown(logDate, draft) {
     return `## ${section.heading}\n\n${entries}`;
   });
   return `# ${logDate} 日报\n\n${sections.join("\n\n")}\n`;
+}
+
+function publicDailyDraft(draft, libraryPath, content, externallyModified) {
+  return {
+    dailyDraftId: draft.daily_draft_id,
+    logDate: draft.log_date,
+    version: draft.version,
+    status: draft.status,
+    markdownPath: path.join(libraryPath, draft.markdown_path),
+    checksum: draft.content_hash,
+    content,
+    externallyModified,
+    ...(draft.generation_id ? { generationId: draft.generation_id } : {}),
+    ...(draft.based_on_daily_draft_id ? { basedOnDailyDraftId: draft.based_on_daily_draft_id } : {}),
+    ...(draft.origin ? { origin: draft.origin } : {}),
+    createdAt: draft.created_at,
+    ...(draft.confirmed_at ? { confirmedAt: draft.confirmed_at } : {}),
+    ...(draft.superseded_at ? { supersededAt: draft.superseded_at } : {})
+  };
 }
 
 function publicBatch(batch, snapshots, sources) {
@@ -738,7 +761,7 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
         version,
         status: "draft",
         markdown_path: relativePath,
-        content_hash: createHash("sha256").update(markdown).digest("hex"),
+        content_hash: hashText(markdown),
         generation_id: generation.generation_id,
         evidence_statement_ids: request.draft.sections.flatMap((section) => section.entries.flatMap((entry) => entry.evidenceStatementIds)),
         created_at: createdAt
@@ -776,7 +799,247 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
     });
   }
 
-  return { initializeWorkspace, includeSession, prepareDaily, saveDailyBatch, finalizeDaily, locateWorkspace };
+  async function listDailyVersions(request = {}) {
+    requireString(request.workspacePath, "workspacePath");
+    requireLogDate(request.logDate);
+    const { libraryPath } = await locateWorkspace(request.workspacePath);
+    const drafts = await readJson(path.join(libraryPath, "daily-drafts.json"), []);
+    const matchingDrafts = drafts
+      .filter((draft) => draft.log_date === request.logDate)
+      .sort((left, right) => right.version - left.version);
+    const versions = await Promise.all(matchingDrafts.map(async (draft) => {
+      const content = await readFile(path.join(libraryPath, draft.markdown_path), "utf8");
+      return publicDailyDraft(draft, libraryPath, content, hashText(content) !== draft.content_hash);
+    }));
+    return {
+      logDate: request.logDate,
+      currentConfirmedDailyDraftId: versions.find((draft) => draft.status === "confirmed")?.dailyDraftId ?? null,
+      versions
+    };
+  }
+
+  async function createDerivedDailyDraft(request, type, content, origin) {
+    for (const field of ["workspacePath", "operationId", "dailyDraftId"]) requireString(request[field], field);
+    requireString(content, "markdown");
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const fingerprint = operationFingerprint(type, workspaceId, request);
+
+    return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
+      const operationsPath = path.join(libraryPath, "operations.json");
+      const draftsPath = path.join(libraryPath, "daily-drafts.json");
+      const operations = await readJson(operationsPath, []);
+      const prior = operations.find((operation) => operation.operation_id === request.operationId && operation.type === type);
+      const duplicate = duplicateResult(prior, fingerprint, request.operationId);
+      if (duplicate) return duplicate;
+      const drafts = await readJson(draftsPath, []);
+      const source = drafts.find((draft) => draft.daily_draft_id === request.dailyDraftId);
+      if (!source) throw new WorklogError("DAILY_DRAFT_NOT_FOUND", "指定的日报版本不存在", { dailyDraftId: request.dailyDraftId });
+      const sourcePath = path.join(libraryPath, source.markdown_path);
+      const sourceContent = await readFile(sourcePath, "utf8");
+      const actualHash = hashText(sourceContent);
+      if (actualHash !== source.content_hash) {
+        throw new WorklogError("EXTERNAL_MODIFICATION", "日报 Markdown 已被外部修改；请先导入修改或另存副本", {
+          dailyDraftId: source.daily_draft_id,
+          markdownPath: sourcePath,
+          expectedChecksum: source.content_hash,
+          actualChecksum: actualHash
+        });
+      }
+      const version = drafts.filter((draft) => draft.log_date === source.log_date)
+        .reduce((maximum, draft) => Math.max(maximum, draft.version), 0) + 1;
+      const relativePath = path.join("reports", "daily", source.log_date, `v${version}.md`);
+      const markdownPath = path.join(libraryPath, relativePath);
+      await atomicCreateText(markdownPath, content);
+      const createdAt = now().toISOString();
+      const draft = {
+        daily_draft_id: randomUUID(),
+        log_date: source.log_date,
+        version,
+        status: "draft",
+        markdown_path: relativePath,
+        content_hash: hashText(content),
+        based_on_daily_draft_id: source.daily_draft_id,
+        evidence_statement_ids: source.evidence_statement_ids ?? [],
+        origin,
+        created_at: createdAt
+      };
+      drafts.push(draft);
+      const result = {
+        dailyDraftId: draft.daily_draft_id,
+        basedOnDailyDraftId: source.daily_draft_id,
+        logDate: draft.log_date,
+        version,
+        status: draft.status,
+        origin,
+        markdownPath,
+        checksum: draft.content_hash,
+        duplicate: false
+      };
+      operations.push({
+        operation_id: request.operationId,
+        type,
+        input_fingerprint: fingerprint,
+        result,
+        completed_at: createdAt
+      });
+      await atomicWriteJson(draftsPath, drafts);
+      await atomicWriteJson(operationsPath, operations);
+      return result;
+    });
+  }
+
+  async function editDaily(request = {}) {
+    return createDerivedDailyDraft(request, "edit_daily", request.markdown, "edit");
+  }
+
+  async function confirmDaily(request = {}) {
+    for (const field of ["workspacePath", "operationId", "dailyDraftId"]) requireString(request[field], field);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const fingerprint = operationFingerprint("confirm_daily", workspaceId, request);
+
+    return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
+      const operationsPath = path.join(libraryPath, "operations.json");
+      const draftsPath = path.join(libraryPath, "daily-drafts.json");
+      const operations = await readJson(operationsPath, []);
+      const prior = operations.find((operation) => operation.operation_id === request.operationId && operation.type === "confirm_daily");
+      const duplicate = duplicateResult(prior, fingerprint, request.operationId);
+      if (duplicate) return duplicate;
+      const drafts = await readJson(draftsPath, []);
+      const target = drafts.find((draft) => draft.daily_draft_id === request.dailyDraftId);
+      if (!target) throw new WorklogError("DAILY_DRAFT_NOT_FOUND", "指定的日报版本不存在", { dailyDraftId: request.dailyDraftId });
+      const markdownPath = path.join(libraryPath, target.markdown_path);
+      const content = await readFile(markdownPath, "utf8");
+      const actualHash = hashText(content);
+      if (actualHash !== target.content_hash) {
+        throw new WorklogError("EXTERNAL_MODIFICATION", "日报 Markdown 已被外部修改；确认已停止", {
+          dailyDraftId: target.daily_draft_id,
+          markdownPath,
+          expectedChecksum: target.content_hash,
+          actualChecksum: actualHash
+        });
+      }
+      if (target.status === "superseded") {
+        throw new WorklogError("INVALID_DAILY_STATUS", "已取代的日报版本不能重新确认；请从它创建新草稿", { dailyDraftId: target.daily_draft_id });
+      }
+      const confirmedAt = now().toISOString();
+      for (const draft of drafts) {
+        if (draft.log_date === target.log_date && draft.status === "confirmed" && draft.daily_draft_id !== target.daily_draft_id) {
+          draft.status = "superseded";
+          draft.superseded_at = confirmedAt;
+        }
+      }
+      target.status = "confirmed";
+      target.confirmed_at = confirmedAt;
+      delete target.superseded_at;
+      const result = {
+        dailyDraftId: target.daily_draft_id,
+        logDate: target.log_date,
+        version: target.version,
+        status: target.status,
+        markdownPath,
+        checksum: target.content_hash,
+        duplicate: false
+      };
+      operations.push({
+        operation_id: request.operationId,
+        type: "confirm_daily",
+        input_fingerprint: fingerprint,
+        result,
+        completed_at: confirmedAt
+      });
+      await atomicWriteJson(draftsPath, drafts);
+      await atomicWriteJson(operationsPath, operations);
+      return result;
+    });
+  }
+
+  async function handleExternalDaily(request = {}) {
+    for (const field of ["workspacePath", "operationId", "dailyDraftId", "action"]) requireString(request[field], field);
+    if (!["import", "save_copy"].includes(request.action)) {
+      throw new WorklogError("INVALID_REQUEST", "action 必须是 import 或 save_copy", { field: "action" });
+    }
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+
+    return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
+      const operationsPath = path.join(libraryPath, "operations.json");
+      const draftsPath = path.join(libraryPath, "daily-drafts.json");
+      const operations = await readJson(operationsPath, []);
+      const drafts = await readJson(draftsPath, []);
+      const source = drafts.find((draft) => draft.daily_draft_id === request.dailyDraftId);
+      if (!source) throw new WorklogError("DAILY_DRAFT_NOT_FOUND", "指定的日报版本不存在", { dailyDraftId: request.dailyDraftId });
+      const sourcePath = path.join(libraryPath, source.markdown_path);
+      const externalContent = await readFile(sourcePath, "utf8");
+      const actualHash = hashText(externalContent);
+      const fingerprint = operationFingerprint("handle_external_daily", workspaceId, request, { externalContentHash: actualHash });
+      const prior = operations.find((operation) => operation.operation_id === request.operationId && operation.type === "handle_external_daily");
+      const duplicate = duplicateResult(prior, fingerprint, request.operationId);
+      if (duplicate) return duplicate;
+      if (actualHash === source.content_hash) {
+        throw new WorklogError("NO_EXTERNAL_MODIFICATION", "日报 Markdown 内容没有发生外部变化", { dailyDraftId: source.daily_draft_id });
+      }
+      let result;
+      if (request.action === "import") {
+        const version = drafts.filter((draft) => draft.log_date === source.log_date)
+          .reduce((maximum, draft) => Math.max(maximum, draft.version), 0) + 1;
+        const relativePath = path.join("reports", "daily", source.log_date, `v${version}.md`);
+        const markdownPath = path.join(libraryPath, relativePath);
+        await atomicCreateText(markdownPath, externalContent);
+        const createdAt = now().toISOString();
+        const imported = {
+          daily_draft_id: randomUUID(),
+          log_date: source.log_date,
+          version,
+          status: "draft",
+          markdown_path: relativePath,
+          content_hash: actualHash,
+          based_on_daily_draft_id: source.daily_draft_id,
+          evidence_statement_ids: source.evidence_statement_ids ?? [],
+          origin: "external_import",
+          created_at: createdAt
+        };
+        drafts.push(imported);
+        result = {
+          action: request.action,
+          dailyDraftId: imported.daily_draft_id,
+          basedOnDailyDraftId: source.daily_draft_id,
+          logDate: imported.log_date,
+          version,
+          status: imported.status,
+          markdownPath,
+          checksum: imported.content_hash,
+          duplicate: false
+        };
+      } else {
+        const relativePath = path.join("reports", "daily", source.log_date, "external-copies", `${source.daily_draft_id}-${randomUUID()}.md`);
+        const copyPath = path.join(libraryPath, relativePath);
+        await atomicCreateText(copyPath, externalContent);
+        result = { action: request.action, dailyDraftId: source.daily_draft_id, copyPath, checksum: actualHash, duplicate: false };
+      }
+      operations.push({
+        operation_id: request.operationId,
+        type: "handle_external_daily",
+        input_fingerprint: fingerprint,
+        result,
+        completed_at: now().toISOString()
+      });
+      await atomicWriteJson(draftsPath, drafts);
+      await atomicWriteJson(operationsPath, operations);
+      return result;
+    });
+  }
+
+  return {
+    initializeWorkspace,
+    includeSession,
+    prepareDaily,
+    saveDailyBatch,
+    finalizeDaily,
+    listDailyVersions,
+    editDaily,
+    confirmDaily,
+    handleExternalDaily,
+    locateWorkspace
+  };
 }
 
 export { WorklogError } from "./errors.js";

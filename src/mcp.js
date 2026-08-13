@@ -197,6 +197,63 @@ const tools = [
       required: ["workspacePath", "operationId", "generationId", "draft"],
       additionalProperties: false
     }
+  },
+  {
+    name: "worklog_daily_list_versions",
+    description: "列出指定日志日的日报版本、状态、正文和外部修改状态。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        logDate: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" }
+      },
+      required: ["workspacePath", "logDate"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "worklog_daily_edit",
+    description: "从既有日报版本和新 Markdown 正文创建不可变的新草稿。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        operationId: { type: "string" },
+        dailyDraftId: { type: "string" },
+        markdown: { type: "string", minLength: 1 }
+      },
+      required: ["workspacePath", "operationId", "dailyDraftId", "markdown"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "worklog_daily_confirm",
+    description: "确认一个未被取代的日报版本，并取代同日志日原有的当前成稿。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        operationId: { type: "string" },
+        dailyDraftId: { type: "string" }
+      },
+      required: ["workspacePath", "operationId", "dailyDraftId"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "worklog_daily_handle_external",
+    description: "把外部修改导入为新草稿，或另存为不受管的 Markdown 副本。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        operationId: { type: "string" },
+        dailyDraftId: { type: "string" },
+        action: { type: "string", enum: ["import", "save_copy"] }
+      },
+      required: ["workspacePath", "operationId", "dailyDraftId", "action"],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -214,6 +271,10 @@ async function callTool(name, args) {
   if (name === "worklog_daily_prepare") return service.prepareDaily(args);
   if (name === "worklog_daily_save_batch") return service.saveDailyBatch(args);
   if (name === "worklog_daily_finalize") return service.finalizeDaily(args);
+  if (name === "worklog_daily_list_versions") return service.listDailyVersions(args);
+  if (name === "worklog_daily_edit") return service.editDaily(args);
+  if (name === "worklog_daily_confirm") return service.confirmDaily(args);
+  if (name === "worklog_daily_handle_external") return service.handleExternalDaily(args);
   throw new WorklogError("TOOL_NOT_FOUND", `未知工具：${name}`);
 }
 

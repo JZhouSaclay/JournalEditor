@@ -1,6 +1,6 @@
 # Codex 工作日志助手
 
-当前版本实现工作区日志库初始化、源会话纳入持久化、结构化日报明细、版本化日报 Markdown，以及 `$worklog-add` 和 `$worklog-daily` 两个技能入口。运行时仅依赖 Node.js 20 或更高版本。
+当前版本实现工作区日志库初始化、源会话纳入持久化、结构化日报明细，以及日报 Markdown 的生成、审核、编辑、确认和外部修改保护，并提供 `$worklog-add` 和 `$worklog-daily` 两个技能入口。运行时仅依赖 Node.js 20 或更高版本。
 
 ## `$worklog-add` 技能
 
@@ -14,6 +14,8 @@
 
 日报明细中的事实关联纳入快照；推断保留依据、置信度和用户确认状态。未解决冲突、未完成批次或成稿引用的未确认推断会阻止成稿。失败批次可以单独重试，也可以在用户明确确认后排除并记录原因。每次成功生成都会创建新的不可变 Markdown 版本，旧版本不会覆盖。
 
+生成后可以查看指定日志日的完整版本历史。人工编辑和重新生成都会创建新草稿；用户明确确认一个版本后，它成为该日志日唯一的当前成稿，原当前成稿变为已取代。外部编辑器改动 Markdown 后，后续编辑或确认会因哈希不一致而停止；用户可以把磁盘内容导入为新草稿，或另存为独立副本。
+
 ## MCP 服务
 
 将下列命令注册为本地 stdio MCP 服务：
@@ -22,13 +24,17 @@
 node /absolute/path/to/JournalEditor/src/mcp.js
 ```
 
-服务提供五个工具：
+服务提供九个工具：
 
 - `worklog_initialize`：初始化或定位工作区日志库。
 - `worklog_include`：以结构化请求保存源会话纳入快照。
 - `worklog_daily_prepare`：按纳入快照准备下一个日报生成批次。
 - `worklog_daily_save_batch`：校验并保存批次提取出的结构化工作事项。
 - `worklog_daily_finalize`：通过门禁后保存新的日报 Markdown 草稿版本。
+- `worklog_daily_list_versions`：读取日报版本历史、正文、状态和外部修改状态。
+- `worklog_daily_edit`：从既有版本和完整正文创建新的编辑草稿。
+- `worklog_daily_confirm`：确认当前成稿，并取代该日志日之前的当前版本。
+- `worklog_daily_handle_external`：把外部修改导入为新草稿或另存副本。
 
 ## 本地降级入口
 
@@ -77,9 +83,15 @@ node src/cli.js include --input inclusion.json
 node src/cli.js daily-prepare --input prepare.json
 node src/cli.js daily-save-batch --input batch.json
 node src/cli.js daily-finalize --input draft.json
+node src/cli.js daily-list-versions --input history.json
+node src/cli.js daily-edit --input edit.json
+node src/cli.js daily-confirm --input confirm.json
+node src/cli.js daily-handle-external --input external.json
 ```
 
 准备结果返回 `generationId` 和首个批次。每次保存批次后只处理返回的 `nextBatch`；状态变为 `ready` 后才能提交成稿。成功结果返回版本号、Markdown 路径和校验和。
+
+审核、编辑、确认和外部修改处理命令与同名 MCP 工具使用相同的 JSON 请求。所有改变状态的请求都需要稳定 `operationId`。外部修改处理的 `action` 为 `import` 或 `save_copy`。
 
 默认日志库位于工作区的 `.codex-logs/`，工作区配置位于 `.codex-worklog.json`。初始化后应按项目需要手动把这两个本地路径加入忽略规则。
 

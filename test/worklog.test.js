@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, open, readFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -86,7 +86,11 @@ test("exposes initialization and inclusion as MCP tools", async () => {
     "worklog_include",
     "worklog_daily_prepare",
     "worklog_daily_save_batch",
-    "worklog_daily_finalize"
+    "worklog_daily_finalize",
+    "worklog_daily_list_versions",
+    "worklog_daily_edit",
+    "worklog_daily_confirm",
+    "worklog_daily_handle_external"
   ]);
   assert.equal(responses[2].result.structuredContent.created, true);
   assert.equal(responses[3].result.structuredContent.duplicate, false);
@@ -1023,4 +1027,172 @@ test("publishes the worklog-daily skill as the three-stage generation workflow",
   assert.match(skill, /未解决冲突/);
   assert.match(skill, /fact/);
   assert.match(skill, /inference/);
+});
+
+async function createDailyDraft(service, workspacePath, sequence, text) {
+  const included = await service.includeSession({
+    workspacePath,
+    operationId: `review-source-${sequence}`,
+    logDate: "2026-08-13",
+    timezone: "Asia/Shanghai",
+    sourceSession: { title: `日报审核 ${sequence}` },
+    content: [{ kind: "fact", text }]
+  });
+  const prepared = await service.prepareDaily({
+    workspacePath,
+    operationId: `review-prepare-${sequence}`,
+    logDate: "2026-08-13",
+    strategyVersion: "daily-v1"
+  });
+  const saved = await service.saveDailyBatch({
+    workspacePath,
+    operationId: `review-save-${sequence}`,
+    generationId: prepared.generationId,
+    batchId: prepared.batch.batchId,
+    workItems: [{
+      mergeKey: `review-${sequence}`,
+      content: [{ kind: "fact", text, snapshotIds: [included.snapshotId] }]
+    }]
+  });
+  return service.finalizeDaily({
+    workspacePath,
+    operationId: `review-finalize-${sequence}`,
+    generationId: prepared.generationId,
+    draft: {
+      sections: [{
+        heading: "今日完成",
+        entries: [{ text, evidenceStatementIds: [saved.workItems[0].sections.content[0].statementId] }]
+      }]
+    }
+  });
+}
+
+test("edits daily reports as new drafts and keeps one current confirmed version", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-daily-review-"));
+  const service = createWorklogService();
+  await service.initializeWorkspace({ workspacePath });
+  const first = await createDailyDraft(service, workspacePath, 1, "完成第一版日报审核。 ");
+  const firstContent = await readFile(first.markdownPath, "utf8");
+  const firstConfirmed = await service.confirmDaily({
+    workspacePath,
+    operationId: "review-confirm-1",
+    dailyDraftId: first.dailyDraftId
+  });
+  const duplicateConfirmation = await service.confirmDaily({
+    workspacePath,
+    operationId: "review-confirm-1",
+    dailyDraftId: first.dailyDraftId
+  });
+  assert.equal(firstConfirmed.status, "confirmed");
+  assert.equal(duplicateConfirmation.duplicate, true);
+
+  const edited = await service.editDaily({
+    workspacePath,
+    operationId: "review-edit-2",
+    dailyDraftId: first.dailyDraftId,
+    markdown: "# 2026-08-13 日报\n\n## 今日完成\n\n- 人工编辑后的第二版。\n"
+  });
+  assert.equal(edited.version, 2);
+  assert.equal(edited.status, "draft");
+  assert.equal(await readFile(first.markdownPath, "utf8"), firstContent);
+
+  await service.confirmDaily({
+    workspacePath,
+    operationId: "review-confirm-2",
+    dailyDraftId: edited.dailyDraftId
+  });
+  const history = await service.listDailyVersions({ workspacePath, logDate: "2026-08-13" });
+  assert.equal(history.currentConfirmedDailyDraftId, edited.dailyDraftId);
+  assert.deepEqual(history.versions.map((version) => [version.version, version.status]), [
+    [2, "confirmed"],
+    [1, "superseded"]
+  ]);
+  assert.equal(history.versions[0].content.includes("人工编辑后的第二版"), true);
+  assert.equal(history.versions.every((version) => version.externallyModified === false), true);
+  await assert.rejects(
+    service.confirmDaily({
+      workspacePath,
+      operationId: "review-confirm-superseded",
+      dailyDraftId: first.dailyDraftId
+    }),
+    { code: "INVALID_DAILY_STATUS" }
+  );
+});
+
+test("stops on external Markdown changes and supports import or save-copy recovery", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-daily-external-"));
+  const service = createWorklogService();
+  await service.initializeWorkspace({ workspacePath });
+  const original = await createDailyDraft(service, workspacePath, 3, "生成待外部编辑的日报。 ");
+  const externalContent = "# 2026-08-13 日报\n\n## 今日完成\n\n- 在外部编辑器中修改。\n";
+  await writeFile(original.markdownPath, externalContent, "utf8");
+
+  const detected = await service.listDailyVersions({ workspacePath, logDate: "2026-08-13" });
+  assert.equal(detected.versions[0].externallyModified, true);
+  await assert.rejects(
+    service.confirmDaily({
+      workspacePath,
+      operationId: "external-confirm-blocked",
+      dailyDraftId: original.dailyDraftId
+    }),
+    (error) => error.code === "EXTERNAL_MODIFICATION" && error.details.actualChecksum !== error.details.expectedChecksum
+  );
+  await assert.rejects(
+    service.editDaily({
+      workspacePath,
+      operationId: "external-edit-blocked",
+      dailyDraftId: original.dailyDraftId,
+      markdown: "不能静默覆盖"
+    }),
+    { code: "EXTERNAL_MODIFICATION" }
+  );
+
+  const copy = await service.handleExternalDaily({
+    workspacePath,
+    operationId: "external-save-copy",
+    dailyDraftId: original.dailyDraftId,
+    action: "save_copy"
+  });
+  assert.equal(await readFile(copy.copyPath, "utf8"), externalContent);
+  const imported = await service.handleExternalDaily({
+    workspacePath,
+    operationId: "external-import",
+    dailyDraftId: original.dailyDraftId,
+    action: "import"
+  });
+  assert.equal(imported.version, 2);
+  assert.equal(imported.status, "draft");
+  assert.equal(await readFile(imported.markdownPath, "utf8"), externalContent);
+  const importedDuplicate = await service.handleExternalDaily({
+    workspacePath,
+    operationId: "external-import",
+    dailyDraftId: original.dailyDraftId,
+    action: "import"
+  });
+  assert.equal(importedDuplicate.dailyDraftId, imported.dailyDraftId);
+  assert.equal(importedDuplicate.duplicate, true);
+});
+
+test("exposes daily review operations through MCP and the local fallback", async () => {
+  const responses = await callMcp([{ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }]);
+  const byName = Object.fromEntries(responses[0].result.tools.map((tool) => [tool.name, tool]));
+  assert.deepEqual(byName.worklog_daily_list_versions.inputSchema.required, ["workspacePath", "logDate"]);
+  assert.deepEqual(byName.worklog_daily_edit.inputSchema.required, ["workspacePath", "operationId", "dailyDraftId", "markdown"]);
+  assert.deepEqual(byName.worklog_daily_confirm.inputSchema.required, ["workspacePath", "operationId", "dailyDraftId"]);
+  assert.deepEqual(byName.worklog_daily_handle_external.inputSchema.properties.action.enum, ["import", "save_copy"]);
+
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-review-cli-"));
+  const service = createWorklogService();
+  await service.initializeWorkspace({ workspacePath });
+  const draft = await createDailyDraft(service, workspacePath, 4, "通过本地入口审核日报。 ");
+  const confirmedCall = await callCli(["daily-confirm", "--input", "-"], {
+    workspacePath,
+    operationId: "review-cli-confirm",
+    dailyDraftId: draft.dailyDraftId
+  });
+  assert.equal(confirmedCall.exitCode, 0, confirmedCall.stderr);
+  assert.equal(JSON.parse(confirmedCall.stdout).status, "confirmed");
+  const historyCall = await callCli(["daily-list-versions", "--input", "-"], { workspacePath, logDate: "2026-08-13" });
+  assert.equal(historyCall.exitCode, 0, historyCall.stderr);
+  assert.equal(JSON.parse(historyCall.stdout).currentConfirmedDailyDraftId, draft.dailyDraftId);
 });

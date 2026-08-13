@@ -1,6 +1,6 @@
 ---
 name: worklog-daily
-description: Generate structured daily worklog detail and a concise versioned Markdown draft from the selected log day's inclusion snapshots. Use when the user invokes `$worklog-daily`, asks to generate or regenerate a daily report, or asks to turn included work into today's daily draft.
+description: Generate, review, edit, confirm, and recover versioned daily worklogs from the selected log day's inclusion snapshots. Use when the user invokes `$worklog-daily`, asks to generate or regenerate a daily report, review its history, edit or confirm a draft, or handle externally modified daily Markdown.
 ---
 
 # Generate Daily Worklog
@@ -40,3 +40,19 @@ Pass every genuine contradiction in `conflicts` with a clear description and res
 - Never remove required fields, silently discard a source, switch models, or label incomplete work successful to pass a gate.
 
 The skill succeeds only after `worklog_daily_finalize` persists a new draft version. A prose draft produced only in chat is not a generated daily report.
+
+## Review And Confirmation
+
+1. Call `worklog_daily_list_versions` to show the requested log day's versions. Clearly distinguish `draft`, `confirmed`, and `superseded`; only the one current `confirmed` version can feed the weekly report.
+2. To save a user's edit, call `worklog_daily_edit` with the complete edited Markdown and the version it is based on. Editing always creates a new `draft`; never describe an existing version as overwritten.
+3. To regenerate, run the generation workflow again. A successful regeneration also creates a new `draft` and leaves every earlier version intact.
+4. Call `worklog_daily_confirm` only after the user explicitly confirms the chosen version. Confirming it changes any earlier current version for that log day to `superseded`.
+
+Every version result includes an absolute `markdownPath`. The Markdown remains independently viewable and editable without an MCP Apps panel.
+
+## External Markdown Changes
+
+- `worklog_daily_list_versions` reports `externallyModified: true` when the file no longer matches its stored checksum.
+- On `EXTERNAL_MODIFICATION`, stop the attempted edit or confirmation. Never silently overwrite or accept the changed file.
+- After the user chooses, call `worklog_daily_handle_external` with `action: import` to preserve the disk content as a new managed `draft`, or `action: save_copy` to preserve it as an unmanaged Markdown copy.
+- Importing does not confirm the new draft. Show the returned version and path, then let the user review and explicitly confirm it.
