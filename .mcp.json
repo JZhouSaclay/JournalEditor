@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "codex-worklog": {
+      "command": "node",
+      "args": ["./src/mcp.js"],
+      "cwd": "."
+    }
+  }
+}

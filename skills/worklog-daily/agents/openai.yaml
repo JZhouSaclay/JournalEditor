@@ -1,0 +1,4 @@
+interface:
+  display_name: "Generate Daily Worklog"
+  short_description: "Generate auditable daily detail and a Markdown draft."
+  default_prompt: "Use $worklog-daily to generate today's structured worklog and first draft."

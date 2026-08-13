@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PROTOTYPE - 未来工作日志</title>
+  <title>工作日志报告面板</title>
   <style>
     :root {
       color-scheme: dark;
@@ -280,7 +280,7 @@
     <div class="modal">
       <div class="eyebrow">FILE HASH MISMATCH</div>
       <h2 id="modalTitle">检测到外部 Markdown 修改</h2>
-      <p>磁盘中的 <code>daily/v003.md</code> 已变化。系统不会覆盖现有文件。</p>
+      <p>磁盘中的报告 Markdown 已变化。系统不会覆盖现有文件。</p>
       <div class="modal-note">导入会把磁盘内容保存为新的草稿版本；另存副本不会改变当前日报。</div>
       <div class="modal-actions"><button class="btn" data-action="dismiss-modal">取消</button><button class="btn" data-action="save-copy">另存副本</button><button class="btn primary" data-action="import-external">导入为新草稿</button></div>
     </div>
@@ -300,9 +300,83 @@
       external: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6"/><path d="m10 14 11-11"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>'
     };
     const styles = ['classic', 'modern'];
-    const initialText = `# 日报 · 2026-08-13\n\n## 今日完成\n\n- 完成插件清单校验和安装缓存刷新流程，补齐异常状态提示。\n- 明确工作日志 MVP 的存储边界与生成策略。\n\n## 问题与风险\n\n- Codex 自定义面板能力仍需宿主兼容性验证，首版保留 Markdown 降级路径。\n\n## 明日计划\n\n- 启动工作日志插件骨架，实现会话纳入与本地持久化。`;
-    const weeklyText = `# 周报 · 2026-W33\n\n## 本周完成\n\n- 完成工作日志 MVP 的范围、集成边界、领域结构、存储与生成策略设计。\n- 验证日报从结构化明细到可审核成稿的版本化流程。\n\n## 关键进展\n\n- Markdown 作为可靠输出，面板作为渐进增强；日报确认版本才能进入周报。\n\n## 问题与风险\n\n- Codex 面板兼容性仍需宿主验证。\n\n## 下周计划\n\n- 实现会话纳入、本地持久化与日报生成骨架。`;
-    const state = { editing: false, confirmed: false, text: initialText, version: 3, kind: 'daily', years: { y2026: true }, months: { m08: true } };
+    const initialText = '';
+    const weeklyText = '';
+    const state = {
+      editing: false,
+      confirmed: false,
+      text: initialText,
+      version: 3,
+      kind: 'daily',
+      years: { y2026: true },
+      months: { m08: true },
+      data: null,
+      selectedDailyId: null,
+      selectedWeeklyId: null,
+      busy: false
+    };
+    const pendingRequests = new Map();
+    let nextRequestId = 1;
+
+    function request(method, params) {
+      const id = nextRequestId++;
+      window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
+      return new Promise((resolve, reject) => pendingRequests.set(id, { resolve, reject }));
+    }
+    function operationId(action) { return `panel-${action}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`; }
+    function selectedReport() {
+      if (!state.data) return null;
+      const versions = state.kind === 'daily' ? state.data.daily.versions : state.data.weekly.versions;
+      const selectedId = state.kind === 'daily' ? state.selectedDailyId : state.selectedWeeklyId;
+      const idKey = state.kind === 'daily' ? 'dailyDraftId' : 'weeklyReportId';
+      return versions.find(item => item[idKey] === selectedId) || versions[0] || null;
+    }
+    function hydrate(data) {
+      if (!data?.daily || !data?.weekly) return;
+      const unsavedText = state.editing ? textareaValue() : null;
+      state.data = data;
+      state.selectedDailyId ||= data.daily.versions[0]?.dailyDraftId || null;
+      state.selectedWeeklyId ||= data.weekly.versions[0]?.weeklyReportId || null;
+      const report = selectedReport();
+      state.text = unsavedText ?? report?.content ?? (state.kind === 'weekly' ? weeklyText : initialText);
+      state.version = report?.version ?? 0;
+      state.confirmed = report?.status === (state.kind === 'daily' ? 'confirmed' : 'submitted');
+      render();
+    }
+    async function callTool(name, args) {
+      state.busy = true;
+      render();
+      try {
+        const result = await request('tools/call', { name, arguments: args });
+        if (result?.isError) throw result.structuredContent || new Error('工具调用失败');
+        return result?.structuredContent;
+      } finally {
+        state.busy = false;
+      }
+    }
+    async function refreshPanel() {
+      if (!state.data) return;
+      const data = await callTool('worklog_open_report_panel', {
+        workspacePath: state.data.workspacePath,
+        logDate: state.data.logDate
+      });
+      hydrate(data);
+    }
+    function persistUiState() {
+      window.openai?.setWidgetState?.({
+        modelContent: `正在查看${state.kind === 'daily' ? '日报' : '周报'}。`,
+        privateContent: {
+          kind: state.kind,
+          style: currentStyle(),
+          years: state.years,
+          months: state.months,
+          selectedDailyId: state.selectedDailyId,
+          selectedWeeklyId: state.selectedWeeklyId,
+          editing: state.editing,
+          unsavedText: state.editing ? textareaValue() : null
+        }
+      });
+    }
 
     function currentStyle() {
       const params = new URLSearchParams(location.search);
@@ -310,27 +384,39 @@
       if (styles.includes(style)) return style;
       return params.get('variant')?.toUpperCase() === 'C' ? 'modern' : 'classic';
     }
-    function setStyle(style) { if (!styles.includes(style)) return; if (state.editing) state.text = textareaValue(); const url = new URL(location.href); url.searchParams.set('style', style); url.searchParams.delete('variant'); history.replaceState(null, '', url); render(); toast(`已切换为 ${style === 'classic' ? 'Classic' : 'Modern'} 风格`); }
+    function setStyle(style) { if (!styles.includes(style)) return; if (state.editing) state.text = textareaValue(); const url = new URL(location.href); url.searchParams.set('style', style); url.searchParams.delete('variant'); history.replaceState(null, '', url); render(); persistUiState(); toast(`已切换为 ${style === 'classic' ? 'Classic' : 'Modern'} 风格`); }
     function toast(message) { const el = document.getElementById('notice'); el.textContent = message; el.classList.add('show'); clearTimeout(toast.timer); toast.timer = setTimeout(() => el.classList.remove('show'), 2400); }
     function preview() {
+      if (!state.text) return '<p class="dim">尚无报告版本。请先在当前 Codex 会话中生成报告。</p>';
       const escaped = state.text.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
       return escaped.split('\n').map(line => line.startsWith('# ') ? `<h1>${line.slice(2)}</h1>` : line.startsWith('## ') ? `<h2>${line.slice(3)}</h2>` : line.startsWith('- ') ? `<p>• ${line.slice(2)}</p>` : line ? `<p>${line}</p>` : '').join('');
     }
+    function escapeHtml(value = '') { return String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char])); }
     function workItems() {
-      return `<div class="work-list"><article class="work-item"><h3>插件安装流程</h3><p><strong>工作内容</strong>　验证清单格式、缓存刷新与重装链路。</p><p><strong>结果</strong>　安装后可立即发现插件，失败时显示可操作错误。</p><span class="source">FACT / 2 SOURCE SNAPSHOTS</span></article><article class="work-item"><h3>工作日志 MVP 决策</h3><p><strong>工作内容</strong>　确定存储边界、版本语义与生成纪律。</p><p><strong>结果</strong>　Markdown 为可靠输出，面板只作渐进增强。</p><span class="source">FACT / 5 SOURCE SNAPSHOTS</span></article><article class="work-item inference"><h3>面板兼容性风险</h3><p><strong>问题 / 风险</strong>　自定义面板在不同 Codex 宿主中的交互能力可能不一致。</p><p><strong>依据</strong>　公开扩展契约未承诺稳定的编辑面板入口。</p><span class="source" style="color:#8a6023">INFERENCE / MEDIUM CONFIDENCE</span></article></div>`;
+      const items = state.data?.daily?.workItems;
+      if (!items?.length) return '<p class="dim">该日志日尚无结构化工作事项。</p>';
+      const labels = { content: '工作内容', results: '结果', thoughts: '思考', risks: '问题 / 风险', nextSteps: '下一步' };
+      return `<div class="work-list">${items.map(item => {
+        const statements = Object.entries(item.sections).flatMap(([section, values]) => values.map(value => ({ section, ...value })));
+        const inference = statements.some(value => value.kind === 'inference');
+        const body = statements.map(value => `<p><strong>${labels[value.section]}</strong>　${escapeHtml(value.text)}</p>`).join('');
+        const snapshots = new Set(statements.flatMap(value => value.snapshotIds || [])).size;
+        return `<article class="work-item ${inference ? 'inference' : ''}"><h3>${escapeHtml(item.mergeKey)}</h3>${body}<span class="source">${inference ? '含推断' : '事实'} / ${snapshots} 个来源快照</span></article>`;
+      }).join('')}</div>`;
     }
     function actions() {
       if (state.editing) return `<div class="toolbar"><button class="btn" data-action="cancel-edit">取消</button><button class="btn primary" data-action="save-edit">${icons.check}保存为 v00${state.version + 1}</button></div>`;
       return `<div class="toolbar"><button class="btn" data-action="edit">${icons.edit}编辑</button><button class="btn" data-action="regenerate">${icons.refresh}重新生成</button><button class="btn primary" data-action="confirm">${icons.check}${state.confirmed ? '已确认' : '确认成稿'}</button></div>`;
     }
-    function reportActions() { if (state.editing) return `<div class="report-actions liquid-actions"><button class="btn" data-action="versions">版本</button><button class="btn" data-action="cancel-edit">取消编辑</button><button class="btn primary" data-action="save-edit">${icons.check}保存 v00${state.version + 1}</button><button class="btn" disabled>确认成稿</button></div>`; return `<div class="report-actions liquid-actions"><button class="btn" data-action="versions">版本</button><button class="btn" data-action="edit">${icons.edit}编辑</button><button class="btn" data-action="regenerate">${icons.refresh}重新生成</button><button class="btn primary" data-action="confirm">${icons.check}${state.confirmed ? '已确认' : '确认成稿'}</button></div>`; }
+    function reportActions() { const disabled = state.busy ? 'disabled' : ''; if (state.editing) return `<div class="report-actions liquid-actions"><button class="btn" data-action="versions">版本</button><button class="btn" data-action="cancel-edit">取消编辑</button><button class="btn primary" data-action="save-edit" ${disabled}>${icons.check}保存 v${String(state.version + 1).padStart(3, '0')}</button><button class="btn" disabled>${state.kind === 'daily' ? '确认成稿' : '提交周报'}</button></div>`; return `<div class="report-actions liquid-actions"><button class="btn" data-action="versions">版本</button><button class="btn" data-action="edit" ${disabled}>${icons.edit}编辑</button><button class="btn" data-action="regenerate" ${disabled}>${icons.refresh}重新生成</button><button class="btn primary" data-action="confirm" ${disabled}>${icons.check}${state.confirmed ? (state.kind === 'daily' ? '已确认' : '已提交') : (state.kind === 'daily' ? '确认成稿' : '提交周报')}</button></div>`; }
     function detailAction() { return `<div class="detail-actions liquid-actions"><button class="btn" data-action="external-change">${icons.external}检查磁盘</button></div>`; }
-    function openVersions() { document.getElementById('drawerList').innerHTML = `<button class="drawer-version current"><strong>v00${state.version} · ${state.confirmed ? '当前成稿' : '当前草稿'}</strong><span class="tiny dim">刚刚 · 当前查看</span></button><button class="drawer-version"><strong>v002 · 已取代</strong><span class="tiny dim">今天 14:32 · 人工编辑</span></button><button class="drawer-version"><strong>v001 · 初次生成</strong><span class="tiny dim">今天 13:08 · Codex 生成</span></button>`; document.getElementById('versionDrawer').classList.add('open'); }
+    function openVersions() { const versions = state.kind === 'daily' ? state.data?.daily?.versions : state.data?.weekly?.versions; const idKey = state.kind === 'daily' ? 'dailyDraftId' : 'weeklyReportId'; const selected = state.kind === 'daily' ? state.selectedDailyId : state.selectedWeeklyId; document.getElementById('drawerList').innerHTML = (versions || []).map(item => `<button class="drawer-version ${item[idKey] === selected ? 'current' : ''}" data-version-id="${item[idKey]}"><strong>v${String(item.version).padStart(3, '0')} · ${escapeHtml(item.status)}</strong><span class="tiny dim">${new Date(item.createdAt).toLocaleString('zh-CN')}</span></button>`).join('') || '<p class="dim">暂无版本</p>'; document.getElementById('versionDrawer').classList.add('open'); }
     function reportContent() { return state.editing ? `<textarea aria-label="报告正文">${state.text.replace(/</g,'&lt;')}</textarea>` : `<article class="markdown">${preview()}</article>`; }
     function styleSwitch() { const style = currentStyle(); return `<div class="manager-section"><div class="manager-label">显示风格</div><div class="style-switch" role="group" aria-label="显示风格"><button class="${style === 'classic' ? 'active' : ''}" data-style="classic" aria-pressed="${style === 'classic'}">Classic</button><button class="${style === 'modern' ? 'active' : ''}" data-style="modern" aria-pressed="${style === 'modern'}">Modern</button></div></div>`; }
-    function manager(light = false) { return `<aside class="manager ${light ? 'light' : ''}"><div class="eyebrow">WORKSPACE</div><h2>frontend-platform</h2><div class="manager-section"><div class="manager-label">报告类型</div><button class="manager-nav ${state.kind === 'daily' ? 'active' : ''}" data-kind="daily">日报 <span class="manager-count">D</span></button><button class="manager-nav ${state.kind === 'weekly' ? 'active' : ''}" data-kind="weekly">周报 <span class="manager-count">W33</span></button></div><div class="manager-section"><div class="manager-label">日志归档</div><button class="tree-toggle ${state.years.y2026 ? '' : 'collapsed'}" data-tree="y2026">2026 年 <span class="manager-count">12 个月</span></button><div class="tree-children ${state.years.y2026 ? '' : 'collapsed'}" data-tree-content="y2026"><button class="tree-toggle month-toggle ${state.months.m08 ? '' : 'collapsed'}" data-tree="m08">08 月 <span class="manager-count">3 篇</span></button><div class="tree-children day-list ${state.months.m08 ? '' : 'collapsed'}" data-tree-content="m08"><button class="manager-nav active">8 月 13 日 <span class="manager-count">草稿</span></button><button class="manager-nav">8 月 12 日 <span class="manager-count">已确认</span></button><button class="manager-nav">8 月 11 日 <span class="manager-count">已确认</span></button></div><button class="tree-toggle month-toggle collapsed" data-tree="m07">07 月 <span class="manager-count">21 篇</span></button><div class="tree-children collapsed" data-tree-content="m07"></div></div><button class="tree-toggle collapsed" data-tree="y2025">2025 年 <span class="manager-count">归档</span></button><div class="tree-children collapsed" data-tree-content="y2025"></div></div><div class="manager-section"><div class="manager-label">周报管理</div><button class="manager-nav">本周待提交 <span class="manager-count">v001</span></button><button class="manager-nav">已提交归档 <span class="manager-count">06</span></button></div>${styleSwitch()}<div class="manager-foot mono tiny">LOCAL VAULT<br>.codex-logs/<br><br>当前工作区独立存储</div></aside>`; }
-    function weeklyItems() { return `<div class="week-list"><article class="week-card"><h3>周一 · 8 月 10 日</h3><p>完成插件能力调研，确认当前会话内提炼与本地 MCP 持久化边界。</p></article><article class="week-card"><h3>周二 · 8 月 11 日</h3><p>确定源会话、日志日、日报明细、日报成稿和周报的关系与最小结构。</p></article><article class="week-card"><h3>周三至周四 · 8 月 12-13 日</h3><p>确定存储、模型政策与编辑审核体验，形成可实现的 MVP 路线。</p></article></div>`; }
-    function evidencePanel() { return `${weekTrack()}<div class="section"><h2>${state.kind === 'daily' ? '今日工作明细' : '本周汇总明细'}</h2><span class="eyebrow">${state.kind === 'daily' ? '03 ITEMS / 07 SNAPSHOTS' : '04 DAYS / 12 DAILY DRAFTS'}</span></div>${state.kind === 'daily' ? workItems() : weeklyItems()}`; }
+    function archiveTree() { const dates = state.data?.archive || []; const groups = {}; dates.forEach(date => { const [year, month] = date.split('-'); (groups[year] ||= {})[month] ||= []; groups[year][month].push(date); }); return Object.entries(groups).sort(([a],[b]) => b.localeCompare(a)).map(([year, months]) => { const yKey = `y${year}`; state.years[yKey] ??= true; return `<button class="tree-toggle ${state.years[yKey] ? '' : 'collapsed'}" data-tree="${yKey}">${year} 年 <span class="manager-count">${Object.keys(months).length} 个月</span></button><div class="tree-children ${state.years[yKey] ? '' : 'collapsed'}">${Object.entries(months).sort(([a],[b]) => b.localeCompare(a)).map(([month, monthDates]) => { const mKey = `m${year}${month}`; state.months[mKey] ??= true; return `<button class="tree-toggle month-toggle ${state.months[mKey] ? '' : 'collapsed'}" data-tree="${mKey}">${month} 月 <span class="manager-count">${monthDates.length} 篇</span></button><div class="tree-children day-list ${state.months[mKey] ? '' : 'collapsed'}">${monthDates.map(date => `<button class="manager-nav ${date === state.data.logDate ? 'active' : ''}" data-log-date="${date}">${Number(date.slice(8))} 日</button>`).join('')}</div>`; }).join('')}</div>`; }).join('') || '<p class="tiny dim">暂无归档</p>'; }
+    function manager(light = false) { const workspace = state.data?.workspaceName || 'local-workspace'; return `<aside class="manager ${light ? 'light' : ''}"><div class="eyebrow">WORKSPACE</div><h2>${escapeHtml(workspace)}</h2><div class="manager-section"><div class="manager-label">报告类型</div><button class="manager-nav ${state.kind === 'daily' ? 'active' : ''}" data-kind="daily">日报 <span class="manager-count">D</span></button><button class="manager-nav ${state.kind === 'weekly' ? 'active' : ''}" data-kind="weekly">周报 <span class="manager-count">W</span></button></div><div class="manager-section"><div class="manager-label">日志归档</div>${archiveTree()}</div><div class="manager-section"><div class="manager-label">周报管理</div><button class="manager-nav" data-kind="weekly">本周待提交 <span class="manager-count">${state.data?.pendingWeeklyCount ?? 0}</span></button></div>${styleSwitch()}<div class="manager-foot mono tiny">LOCAL VAULT<br>.codex-logs/<br><br>当前工作区独立存储</div></aside>`; }
+    function weeklyItems() { const report = selectedReport(); const ids = report?.dailyDraftIds || []; return ids.length ? `<div class="week-list">${ids.map((id, index) => `<article class="week-card"><h3>已确认日报 ${index + 1}</h3><p class="mono tiny">${escapeHtml(id)}</p></article>`).join('')}</div>` : '<p class="dim">本周尚无周报来源。</p>'; }
+    function evidencePanel() { const count = state.kind === 'daily' ? (state.data?.daily?.workItems?.length ?? 0) : (selectedReport()?.dailyDraftIds?.length ?? 0); return `${weekTrack()}<div class="section"><h2>${state.kind === 'daily' ? '今日工作明细' : '本周汇总明细'}</h2><span class="eyebrow">${String(count).padStart(2, '0')} ${state.kind === 'daily' ? 'WORK ITEMS' : 'CONFIRMED DAILIES'}</span></div>${state.kind === 'daily' ? workItems() : weeklyItems()}`; }
     function weekTrack() {
       const weekly = state.kind === 'weekly';
       const days = [
@@ -345,34 +431,42 @@
       const cells = days.map(day => `<li class="week-day ${day.tone}" aria-label="周${day.name}，${day.state}" ${day.tone === 'current' ? 'aria-current="date"' : ''}><span class="week-name" aria-hidden="true">${day.name}</span><span class="week-segment" aria-hidden="true"></span></li>`).join('');
       return `<section class="week-track" aria-label="本周日志进度"><ol class="week-track-days">${cells}</ol></section>`;
     }
-    function status() { return `<span class="status ${state.confirmed ? 'confirmed' : ''}">${state.confirmed ? 'CONFIRMED / 当前成稿' : 'DRAFT / 待确认'}</span>`; }
-    function versionStrip() { return `<div class="version-strip"><span class="current">v00${state.version} ${state.confirmed ? '当前成稿' : '当前草稿'}</span><span>v002 已取代</span><span>v001 初次生成</span></div>`; }
+    function status() { return `<span class="status ${state.confirmed ? 'confirmed' : ''}">${state.confirmed ? (state.kind === 'daily' ? 'CONFIRMED / 当前成稿' : 'SUBMITTED / 已提交') : 'DRAFT / 待审核'}</span>`; }
+    function versionStrip() { return `<div class="version-strip"><span class="current">v${String(state.version).padStart(3, '0')} ${state.confirmed ? '当前成稿' : '当前草稿'}</span></div>`; }
 
-    function ClassicStyle() { return `<section class="screen"><div class="workspace layout-a ${state.kind === 'weekly' ? 'weekly' : ''}">${manager()}<section class="panel"><header class="panel-head"><div><span class="eyebrow">01 / ${state.kind === 'daily' ? 'EVIDENCE STREAM' : 'WEEKLY SOURCE SET'}</span><h1>${state.kind === 'daily' ? '整体工作明细' : '周报汇总明细'}</h1></div><span class="mono tiny">${state.kind === 'daily' ? '2026-08-13' : '2026-W33'}</span></header><div class="panel-body">${evidencePanel()}</div><footer class="panel-foot"><span class="eyebrow">SOURCE VERIFIED / LOCAL ONLY</span><button class="btn" data-action="external-change">${icons.external}检查磁盘变更</button></footer></section><section class="panel"><header class="panel-head"><div><span class="eyebrow">02 / ${state.kind === 'daily' ? 'REPORT OUTPUT' : 'WEEKLY REPORT'}</span><h1>${state.kind === 'daily' ? '日报成稿' : '周报成稿'}</h1></div><div>${status()}<div class="eyebrow" style="margin-top:7px;text-align:right">v00${state.version}</div></div></header><div class="panel-body">${reportContent()}</div><footer class="panel-foot">${reportActions()}</footer></section></div></section>`; }
-    function detailComponent(extra = '') { return `<section class="panel ${extra}"><header class="panel-head"><div><span class="eyebrow">01 / ${state.kind === 'daily' ? 'EVIDENCE STREAM' : 'WEEKLY SOURCE SET'}</span><h1>${state.kind === 'daily' ? '整体工作明细' : '周报汇总明细'}</h1></div><span class="mono tiny">${state.kind === 'daily' ? '2026-08-13' : '2026-W33'}</span></header><div class="panel-body">${evidencePanel()}</div><footer class="panel-foot"><span class="eyebrow">SOURCE VERIFIED / LOCAL ONLY</span>${detailAction()}</footer></section>`; }
-    function reportComponent(extra = '') { return `<section class="panel ${extra}"><header class="panel-head"><div><span class="eyebrow">02 / ${state.kind === 'daily' ? 'REPORT OUTPUT' : 'WEEKLY REPORT'}</span><h1>${state.kind === 'daily' ? '日报成稿' : '周报成稿'}</h1></div><div>${status()}<div class="eyebrow" style="margin-top:7px;text-align:right">v00${state.version}</div></div></header><div class="panel-body">${reportContent()}</div><footer class="panel-foot">${reportActions()}</footer></section>`; }
+    function reportPeriod() {
+      if (state.kind === 'daily') return state.data?.logDate || '未选择日期';
+      return state.data ? `${state.data.weekStart} — ${state.data.weekEnd}` : '未选择自然周';
+    }
+
+    function ClassicStyle() { return `<section class="screen"><div class="workspace layout-a ${state.kind === 'weekly' ? 'weekly' : ''}">${manager()}<section class="panel"><header class="panel-head"><div><span class="eyebrow">01 / ${state.kind === 'daily' ? 'EVIDENCE STREAM' : 'WEEKLY SOURCE SET'}</span><h1>${state.kind === 'daily' ? '整体工作明细' : '周报汇总明细'}</h1></div><span class="mono tiny">${reportPeriod()}</span></header><div class="panel-body">${evidencePanel()}</div><footer class="panel-foot"><span class="eyebrow">SOURCE VERIFIED / LOCAL ONLY</span><button class="btn" data-action="external-change">${icons.external}检查磁盘变更</button></footer></section><section class="panel"><header class="panel-head"><div><span class="eyebrow">02 / ${state.kind === 'daily' ? 'REPORT OUTPUT' : 'WEEKLY REPORT'}</span><h1>${state.kind === 'daily' ? '日报成稿' : '周报成稿'}</h1></div><div>${status()}<div class="eyebrow" style="margin-top:7px;text-align:right">v${String(state.version).padStart(3, '0')}</div></div></header><div class="panel-body">${reportContent()}</div><footer class="panel-foot">${reportActions()}</footer></section></div></section>`; }
+    function detailComponent(extra = '') { return `<section class="panel ${extra}"><header class="panel-head"><div><span class="eyebrow">01 / ${state.kind === 'daily' ? 'EVIDENCE STREAM' : 'WEEKLY SOURCE SET'}</span><h1>${state.kind === 'daily' ? '整体工作明细' : '周报汇总明细'}</h1></div><span class="mono tiny">${reportPeriod()}</span></header><div class="panel-body">${evidencePanel()}</div><footer class="panel-foot"><span class="eyebrow">SOURCE VERIFIED / LOCAL ONLY</span>${detailAction()}</footer></section>`; }
+    function reportComponent(extra = '') { return `<section class="panel ${extra}"><header class="panel-head"><div><span class="eyebrow">02 / ${state.kind === 'daily' ? 'REPORT OUTPUT' : 'WEEKLY REPORT'}</span><h1>${state.kind === 'daily' ? '日报成稿' : '周报成稿'}</h1></div><div>${status()}<div class="eyebrow" style="margin-top:7px;text-align:right">v${String(state.version).padStart(3, '0')}</div></div></header><div class="panel-body">${reportContent()}</div><footer class="panel-foot">${reportActions()}</footer></section>`; }
     function ModernStyle() { return `<section class="screen"><div class="layer-workspace ${state.kind === 'weekly' ? 'weekly' : ''}">${manager()}${detailComponent('layer-detail')}${reportComponent('layer-report')}</div></section>`; }
     function render() { document.getElementById('app').innerHTML = currentStyle() === 'modern' ? ModernStyle() : ClassicStyle(); }
     function textareaValue() { return document.querySelector('textarea')?.value || state.text; }
-    document.addEventListener('click', event => {
+    document.addEventListener('click', async event => {
       const style = event.target.closest('[data-style]')?.dataset.style;
       if (style) { setStyle(style); return; }
       const kind = event.target.closest('[data-kind]')?.dataset.kind;
-      if (kind) { state.kind = kind; state.text = kind === 'weekly' ? weeklyText : initialText; state.version = kind === 'weekly' ? 1 : 3; state.confirmed = false; state.editing = false; render(); return; }
+      if (kind) { if (state.editing) state.text = textareaValue(); state.kind = kind; const report = selectedReport(); state.text = report?.content ?? (kind === 'weekly' ? weeklyText : initialText); state.version = report?.version ?? 0; state.confirmed = report?.status === (kind === 'weekly' ? 'submitted' : 'confirmed'); state.editing = false; render(); persistUiState(); return; }
       const tree = event.target.closest('[data-tree]')?.dataset.tree;
-      if (tree) { if (tree.startsWith('y')) state.years[tree] = !state.years[tree]; if (tree.startsWith('m')) state.months[tree] = !state.months[tree]; render(); return; }
+      if (tree) { if (tree.startsWith('y')) state.years[tree] = !state.years[tree]; if (tree.startsWith('m')) state.months[tree] = !state.months[tree]; render(); persistUiState(); return; }
+      const logDate = event.target.closest('[data-log-date]')?.dataset.logDate;
+      if (logDate && state.data) { try { const data = await callTool('worklog_open_report_panel', { workspacePath: state.data.workspacePath, logDate }); hydrate(data); } catch (error) { toast(error.message || '无法读取该日志日'); } return; }
+      const versionId = event.target.closest('[data-version-id]')?.dataset.versionId;
+      if (versionId) { if (state.kind === 'daily') state.selectedDailyId = versionId; else state.selectedWeeklyId = versionId; const report = selectedReport(); state.text = report?.content || ''; state.version = report?.version || 0; state.confirmed = report?.status === (state.kind === 'daily' ? 'confirmed' : 'submitted'); state.editing = false; document.getElementById('versionDrawer').classList.remove('open'); render(); persistUiState(); return; }
       const action = event.target.closest('[data-action]')?.dataset.action; if (!action) return;
       if (action === 'versions') { openVersions(); return; }
       if (action === 'close-versions') { document.getElementById('versionDrawer').classList.remove('open'); return; }
-      if (action === 'edit') { state.editing = true; render(); document.querySelector('textarea')?.focus(); }
-      if (action === 'cancel-edit') { state.editing = false; render(); }
-      if (action === 'save-edit') { state.text = textareaValue(); state.version += 1; state.editing = false; state.confirmed = false; render(); toast(`修改已保存为新草稿 v00${state.version}`); }
-      if (action === 'regenerate') { state.version += 1; state.confirmed = false; render(); toast(`已重新生成 v00${state.version}，旧版本仍保留`); }
-      if (action === 'confirm') { state.confirmed = true; state.editing = false; render(); toast(`v00${state.version} 已成为当前日报成稿`); }
-      if (action === 'external-change') document.getElementById('modal').classList.add('open');
+      if (action === 'edit') { state.editing = true; render(); persistUiState(); document.querySelector('textarea')?.focus(); }
+      if (action === 'cancel-edit') { state.editing = false; state.text = selectedReport()?.content || state.text; render(); persistUiState(); }
+      if (action === 'save-edit') { const report = selectedReport(); if (!report || !state.data) return; try { const name = state.kind === 'daily' ? 'worklog_daily_edit' : 'worklog_weekly_edit'; const idKey = state.kind === 'daily' ? 'dailyDraftId' : 'weeklyReportId'; const result = await callTool(name, { workspacePath: state.data.workspacePath, operationId: operationId('edit'), [idKey]: report[idKey], markdown: textareaValue() }); if (state.kind === 'daily') state.selectedDailyId = result.dailyDraftId; else state.selectedWeeklyId = result.weeklyReportId; state.editing = false; await refreshPanel(); toast(`修改已保存为新草稿 v${String(result.version).padStart(3, '0')}`); } catch (error) { toast(error.message || '保存失败'); render(); } }
+      if (action === 'regenerate') { const prompt = state.kind === 'daily' ? `请为 ${state.data?.logDate || ''} 重新生成日报，并保留旧版本。` : `请为 ${state.data?.weekStart || ''} 至 ${state.data?.weekEnd || ''} 重新生成周报，并保留旧版本。`; try { await request('ui/message', { role: 'user', content: [{ type: 'text', text: prompt }] }); toast('已将重新生成请求交给 Codex'); } catch { window.openai?.sendFollowUpMessage?.({ prompt }); } }
+      if (action === 'confirm') { const report = selectedReport(); if (!report || !state.data || state.confirmed) return; try { const daily = state.kind === 'daily'; const name = daily ? 'worklog_daily_confirm' : 'worklog_weekly_submit'; const idKey = daily ? 'dailyDraftId' : 'weeklyReportId'; await callTool(name, { workspacePath: state.data.workspacePath, operationId: operationId(daily ? 'confirm' : 'submit'), [idKey]: report[idKey] }); await refreshPanel(); toast(daily ? '日报已成为当前成稿' : '周报已提交并锁定'); } catch (error) { toast(error.message || '操作失败'); render(); } }
+      if (action === 'external-change') { const report = selectedReport(); if (!report) return; if (!report.externallyModified) { toast('磁盘正文与已知版本一致'); return; } document.getElementById('modal').classList.add('open'); }
       if (action === 'dismiss-modal') document.getElementById('modal').classList.remove('open');
-      if (action === 'save-copy') { document.getElementById('modal').classList.remove('open'); toast('外部文件已另存，不改变当前日报'); }
-      if (action === 'import-external') { state.version += 1; state.confirmed = false; document.getElementById('modal').classList.remove('open'); render(); toast(`外部内容已导入为新草稿 v00${state.version}`); }
+      if (action === 'save-copy' || action === 'import-external') { const report = selectedReport(); if (!report || !state.data) return; try { const daily = state.kind === 'daily'; const result = await callTool(daily ? 'worklog_daily_handle_external' : 'worklog_weekly_handle_external', { workspacePath: state.data.workspacePath, operationId: operationId('external'), [daily ? 'dailyDraftId' : 'weeklyReportId']: report[daily ? 'dailyDraftId' : 'weeklyReportId'], action: action === 'save-copy' ? 'save_copy' : 'import' }); if (action === 'import-external') { if (daily) state.selectedDailyId = result.dailyDraftId; else state.selectedWeeklyId = result.weeklyReportId; } document.getElementById('modal').classList.remove('open'); await refreshPanel(); toast(action === 'save-copy' ? '外部文件已另存，不改变当前报告' : `外部内容已导入为新草稿 v${String(result.version).padStart(3, '0')}`); } catch (error) { toast(error.message || '处理外部修改失败'); render(); } }
     });
     document.addEventListener('pointermove', event => {
       const glass = event.target.closest('.layer-workspace .liquid-actions');
@@ -382,6 +476,19 @@
       glass.style.setProperty('--glass-y', `${Math.round((event.clientY - rect.top) / rect.height * 100)}%`);
     });
     document.addEventListener('keydown', event => { if (event.key === 'Escape') { document.getElementById('modal').classList.remove('open'); document.getElementById('versionDrawer').classList.remove('open'); } });
+    window.addEventListener('message', event => {
+      if (event.source !== window.parent) return;
+      const message = event.data;
+      if (!message || message.jsonrpc !== '2.0') return;
+      if (message.id !== undefined && pendingRequests.has(message.id)) {
+        const pending = pendingRequests.get(message.id); pendingRequests.delete(message.id);
+        if (message.error) pending.reject(message.error); else pending.resolve(message.result);
+        return;
+      }
+      if (message.method === 'ui/notifications/tool-result') hydrate(message.params?.structuredContent);
+    }, { passive: true });
+    request('ui/initialize', { appInfo: { name: 'codex-worklog-panel', version: '0.1.0' }, appCapabilities: {} }).catch(() => {});
+    if (window.openai?.toolOutput) hydrate(window.openai.toolOutput);
     render();
   </script>
 </body>
