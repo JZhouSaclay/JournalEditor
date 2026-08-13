@@ -185,6 +185,74 @@ test("uses the returned local source identity for a later incremental inclusion"
   assert.deepEqual(snapshots[1].incremental_range, { from: "turn-4", to: "turn-8" });
 });
 
+test("supports an explicit full re-inclusion mode", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-full-reinclude-"));
+  const service = createWorklogService();
+  const initialized = await service.initializeWorkspace({ workspacePath });
+  const first = await service.includeSession({
+    workspacePath,
+    operationId: "full-reinclude-1",
+    logDate: "2026-08-13",
+    timezone: "Asia/Shanghai",
+    sourceSession: { title: "需要重新纳入的会话" },
+    content: [{ kind: "fact", text: "首轮内容" }],
+    cursor: { from: null, to: "turn-4" }
+  });
+  const second = await service.includeSession({
+    workspacePath,
+    operationId: "full-reinclude-2",
+    mode: "full",
+    logDate: "2026-08-13",
+    timezone: "Asia/Shanghai",
+    sourceSession: { sourceId: first.sourceSessionId, title: "需要重新纳入的会话" },
+    content: [{ kind: "fact", text: "从头整理后的完整内容" }],
+    cursor: { from: null, to: "turn-9" }
+  });
+  const snapshots = JSON.parse(await readFile(path.join(initialized.libraryPath, "snapshots.json"), "utf8"));
+
+  assert.equal(second.duplicate, false);
+  assert.equal(snapshots[1].inclusion_mode, "full");
+  assert.equal(snapshots[1].incremental_range, null);
+  assert.deepEqual(snapshots[1].cursor, { from: null, to: "turn-9" });
+});
+
+test("publishes the worklog-add skill and its structured capture contract", async () => {
+  const skillPath = path.resolve(import.meta.dirname, "../skills/worklog-add/SKILL.md");
+  const skill = await readFile(skillPath, "utf8");
+
+  assert.match(skill, /^---\nname: worklog-add\n/);
+  assert.match(skill, /\$worklog-add/);
+  assert.match(skill, /worklog_initialize/);
+  assert.match(skill, /worklog_include/);
+  assert.match(skill, /mode: "full"/);
+  assert.match(skill, /当前会话/);
+  assert.match(skill, /重复/);
+  assert.match(skill, /锁/);
+  assert.match(skill, /不读取任意历史会话/);
+});
+
+test("worklog-add fixtures exercise MCP success, duplicate, and actionable failure feedback", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-add-fixtures-"));
+  const fixtures = JSON.parse(await readFile(path.resolve(import.meta.dirname, "fixtures/worklog-add/requests.json"), "utf8"));
+  const responses = await callMcp([
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "worklog_initialize", arguments: { workspacePath } } },
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "worklog_include", arguments: { ...fixtures.success, workspacePath } } },
+    { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "worklog_include", arguments: { ...fixtures.duplicate, workspacePath } } },
+    { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "worklog_include", arguments: { ...fixtures.failure, workspacePath } } }
+  ]);
+
+  assert.equal(responses[1].result.isError, false);
+  assert.equal(responses[1].result.structuredContent.created, true);
+  assert.equal(responses[2].result.isError, false);
+  assert.equal(responses[2].result.structuredContent.duplicate, false);
+  assert.equal(responses[3].result.isError, false);
+  assert.equal(responses[3].result.structuredContent.duplicate, true);
+  assert.equal(responses[4].result.isError, true);
+  assert.equal(responses[4].result.structuredContent.code, "INVALID_REQUEST");
+});
+
 test("rejects an unknown local source identity instead of creating a second source", async () => {
   const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-unknown-source-"));
   const service = createWorklogService();

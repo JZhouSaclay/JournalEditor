@@ -163,6 +163,10 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
 
   async function includeSession(request = {}) {
     for (const field of ["workspacePath", "operationId", "logDate", "timezone"]) requireString(request[field], field);
+    const inclusionMode = request.mode ?? "incremental";
+    if (!["incremental", "full"].includes(inclusionMode)) {
+      throw new WorklogError("INVALID_REQUEST", "mode 必须是 incremental 或 full", { field: "mode" });
+    }
     if (!request.sourceSession || typeof request.sourceSession !== "object") {
       throw new WorklogError("INVALID_REQUEST", "sourceSession 必须是对象", { field: "sourceSession" });
     }
@@ -173,9 +177,10 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
     const {
       workspacePath: _workspacePath,
       operationId: _operationId,
+      mode: _mode,
       ...businessInput
     } = request;
-    const fingerprint = hash({ type: "include_session", workspaceId, ...businessInput });
+    const fingerprint = hash({ type: "include_session", workspaceId, mode: inclusionMode, ...businessInput });
 
     return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
       const operationsPath = path.join(libraryPath, "operations.json");
@@ -220,7 +225,8 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
         timezone: request.timezone,
         source_id: source.source_id,
         included_at: now().toISOString(),
-        incremental_range: request.cursor ?? null,
+        inclusion_mode: inclusionMode,
+        incremental_range: inclusionMode === "full" ? null : request.cursor ?? null,
         cursor: request.cursor ?? null,
         content: request.content,
         content_hash: hash(request.content),

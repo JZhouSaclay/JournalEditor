@@ -1,0 +1,26 @@
+{
+  "success": {
+    "operationId": "fixture-capture-1",
+    "logDate": "2026-08-13",
+    "timezone": "Asia/Shanghai",
+    "sourceSession": { "title": "Fixture capture" },
+    "content": [{ "kind": "fact", "text": "Captured current work through the skill fixture." }],
+    "cursor": { "from": null, "to": "turn-1" }
+  },
+  "duplicate": {
+    "operationId": "fixture-capture-1",
+    "logDate": "2026-08-13",
+    "timezone": "Asia/Shanghai",
+    "sourceSession": { "title": "Fixture capture" },
+    "content": [{ "kind": "fact", "text": "Captured current work through the skill fixture." }],
+    "cursor": { "from": null, "to": "turn-1" }
+  },
+  "failure": {
+    "operationId": "fixture-invalid-mode",
+    "mode": "unsupported",
+    "logDate": "2026-08-13",
+    "timezone": "Asia/Shanghai",
+    "sourceSession": { "title": "Fixture failure" },
+    "content": [{ "kind": "fact", "text": "This request should fail validation." }]
+  }
+}

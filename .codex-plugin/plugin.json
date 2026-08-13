@@ -1,0 +1,26 @@
+{
+  "name": "codex-worklog",
+  "version": "0.1.0",
+  "description": "Capture the current Codex session into a local work log.",
+  "author": {
+    "name": "JZhouSaclay"
+  },
+  "homepage": "https://github.com/JZhouSaclay/JournalEditor",
+  "repository": "https://github.com/JZhouSaclay/JournalEditor",
+  "license": "MIT",
+  "keywords": ["worklog", "daily report", "Codex", "local Markdown"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Codex Worklog",
+    "shortDescription": "Capture current work into a local log.",
+    "longDescription": "Capture explicit work facts from the current Codex session and persist them to a private local work log through MCP.",
+    "developerName": "JZhouSaclay",
+    "category": "Productivity",
+    "capabilities": ["Write", "Local data"],
+    "defaultPrompt": [
+      "Use $worklog-add to capture this current work.",
+      "把当前工作纳入今日日报"
+    ]
+  }
+}
