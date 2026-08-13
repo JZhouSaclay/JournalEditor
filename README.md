@@ -1,12 +1,18 @@
 # Codex 工作日志助手
 
-当前版本实现工作区日志库初始化、源会话纳入持久化闭环，以及 `$worklog-add` 当前会话纳入入口。运行时仅依赖 Node.js 20 或更高版本。
+当前版本实现工作区日志库初始化、源会话纳入持久化、结构化日报明细、版本化日报 Markdown，以及 `$worklog-add` 和 `$worklog-daily` 两个技能入口。运行时仅依赖 Node.js 20 或更高版本。
 
 ## `$worklog-add` 技能
 
 在希望记录的当前 Codex 会话中显式调用 `$worklog-add`，或直接表达“把当前工作纳入今日日报”。技能只使用当前会话可见内容提炼结构化工作事实，不读取任意历史会话、不要求线程 ID 或逐段复制对话。
 
 目标日志日默认为用户本地当天；可以在请求中明确指定 `logDate` 和 `timezone`。再次纳入同一源会话时传回上次结果中的 `sourceSessionId` 并提供新的增量游标；需要从头纳入时设置 `mode` 为 `full`。歧义时技能先给出简短预览并等待确认，成功、重复、锁超时或归属冲突都会返回可操作反馈。
+
+## `$worklog-daily` 技能
+
+调用 `$worklog-daily` 生成指定日志日的日报；未指定日期时使用用户本地当天。技能通过当前 Codex 模型分批处理纳入快照，一个来源可以拆成多个工作事项，多个来源也可以按同一事项合并。
+
+日报明细中的事实关联纳入快照；推断保留依据、置信度和用户确认状态。未解决冲突、未完成批次或成稿引用的未确认推断会阻止成稿。失败批次可以单独重试，也可以在用户明确确认后排除并记录原因。每次成功生成都会创建新的不可变 Markdown 版本，旧版本不会覆盖。
 
 ## MCP 服务
 
@@ -16,10 +22,13 @@
 node /absolute/path/to/JournalEditor/src/mcp.js
 ```
 
-服务提供两个工具：
+服务提供五个工具：
 
 - `worklog_initialize`：初始化或定位工作区日志库。
 - `worklog_include`：以结构化请求保存源会话纳入快照。
+- `worklog_daily_prepare`：按纳入快照准备下一个日报生成批次。
+- `worklog_daily_save_batch`：校验并保存批次提取出的结构化工作事项。
+- `worklog_daily_finalize`：通过门禁后保存新的日报 Markdown 草稿版本。
 
 ## 本地降级入口
 
@@ -61,6 +70,16 @@ node src/cli.js include --input inclusion.json
 ```
 
 首次纳入返回稳定的 `sourceSessionId`。后续增量纳入应把它作为 `sourceSession.sourceId` 传回；展示标题和可选外部线程 ID 不参与本地身份判断。
+
+日报生成的三个本地命令与 MCP 工具接受相同的 JSON 请求：
+
+```sh
+node src/cli.js daily-prepare --input prepare.json
+node src/cli.js daily-save-batch --input batch.json
+node src/cli.js daily-finalize --input draft.json
+```
+
+准备结果返回 `generationId` 和首个批次。每次保存批次后只处理返回的 `nextBatch`；状态变为 `ready` 后才能提交成稿。成功结果返回版本号、Markdown 路径和校验和。
 
 默认日志库位于工作区的 `.codex-logs/`，工作区配置位于 `.codex-worklog.json`。初始化后应按项目需要手动把这两个本地路径加入忽略规则。
 

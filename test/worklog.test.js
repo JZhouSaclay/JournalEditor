@@ -81,9 +81,39 @@ test("exposes initialization and inclusion as MCP tools", async () => {
   ]);
 
   assert.equal(responses[0].result.serverInfo.name, "codex-worklog");
-  assert.deepEqual(responses[1].result.tools.map((tool) => tool.name), ["worklog_initialize", "worklog_include"]);
+  assert.deepEqual(responses[1].result.tools.map((tool) => tool.name), [
+    "worklog_initialize",
+    "worklog_include",
+    "worklog_daily_prepare",
+    "worklog_daily_save_batch",
+    "worklog_daily_finalize"
+  ]);
   assert.equal(responses[2].result.structuredContent.created, true);
   assert.equal(responses[3].result.structuredContent.duplicate, false);
+});
+
+test("publishes success, failure, and explicit exclusion in the daily batch MCP contract", async () => {
+  const responses = await callMcp([
+    { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }
+  ]);
+  const batchTool = responses[0].result.tools.find((tool) => tool.name === "worklog_daily_save_batch");
+  const schema = batchTool.inputSchema;
+
+  assert.deepEqual(schema.oneOf, [
+    { required: ["workItems"] },
+    { required: ["failure"] },
+    { required: ["exclude"] }
+  ]);
+  assert.equal(schema.properties.workItems.items.additionalProperties, false);
+  assert.deepEqual(schema.properties.conflicts.items.required, ["description", "resolved"]);
+  assert.deepEqual(schema.properties.failure.required, ["code", "message"]);
+  assert.deepEqual(schema.properties.exclude.required, ["userConfirmed", "reason"]);
+  const finalizeTool = responses[0].result.tools.find((tool) => tool.name === "worklog_daily_finalize");
+  assert.deepEqual(finalizeTool.inputSchema.properties.draft.required, ["sections"]);
+  assert.deepEqual(
+    finalizeTool.inputSchema.properties.draft.properties.sections.items.properties.entries.items.required,
+    ["text", "evidenceStatementIds"]
+  );
 });
 
 test("local fallback uses the same initialization and inclusion contract", async () => {
@@ -107,6 +137,59 @@ test("local fallback uses the same initialization and inclusion contract", async
   assert.equal(included.exitCode, 0, included.stderr);
   assert.equal(JSON.parse(included.stdout).duplicate, false);
   assert.equal(JSON.parse(retried.stdout).duplicate, true);
+});
+
+test("local fallback uses the same daily generation contract", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-daily-cli-"));
+  await callCli(["initialize", "--workspace", workspacePath]);
+  const included = await callCli(["include", "--input", "-"], {
+    workspacePath,
+    operationId: "daily-cli-source",
+    logDate: "2026-08-13",
+    timezone: "Asia/Shanghai",
+    sourceSession: { title: "日报本地入口" },
+    content: [{ kind: "fact", text: "本地入口复用日报生成契约" }]
+  });
+  assert.equal(included.exitCode, 0, included.stderr);
+
+  const preparedCall = await callCli(["daily-prepare", "--input", "-"], {
+    workspacePath,
+    operationId: "daily-cli-prepare",
+    logDate: "2026-08-13",
+    strategyVersion: "daily-v1"
+  });
+  assert.equal(preparedCall.exitCode, 0, preparedCall.stderr);
+  const prepared = JSON.parse(preparedCall.stdout);
+  const savedCall = await callCli(["daily-save-batch", "--input", "-"], {
+    workspacePath,
+    operationId: "daily-cli-save",
+    generationId: prepared.generationId,
+    batchId: prepared.batch.batchId,
+    workItems: [{
+      mergeKey: "daily-cli",
+      content: [{ kind: "fact", text: "本地入口复用日报生成契约", snapshotIds: [prepared.batch.snapshots[0].snapshotId] }]
+    }]
+  });
+  assert.equal(savedCall.exitCode, 0, savedCall.stderr);
+  const saved = JSON.parse(savedCall.stdout);
+  const finalizedCall = await callCli(["daily-finalize", "--input", "-"], {
+    workspacePath,
+    operationId: "daily-cli-finalize",
+    generationId: prepared.generationId,
+    draft: {
+      sections: [{
+        heading: "今日完成",
+        entries: [{
+          text: "本地入口复用日报生成契约。",
+          evidenceStatementIds: [saved.workItems[0].sections.content[0].statementId]
+        }]
+      }]
+    }
+  });
+  assert.equal(finalizedCall.exitCode, 0, finalizedCall.stderr);
+  const finalized = JSON.parse(finalizedCall.stdout);
+  assert.equal(finalized.version, 1);
+  assert.match(await readFile(finalized.markdownPath, "utf8"), /本地入口复用日报生成契约/);
 });
 
 test("rejects a reused operation ID when its input changed", async () => {
@@ -304,4 +387,640 @@ test("returns an actionable error when the write lock times out", async () => {
   } finally {
     await lock.close();
   }
+});
+
+test("generates structured daily detail and the first immutable Markdown draft", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-daily-"));
+  const setup = await callMcp([
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "worklog_initialize", arguments: { workspacePath } } },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "worklog_include", arguments: {
+      workspacePath,
+      operationId: "daily-source-1",
+      logDate: "2026-08-13",
+      timezone: "Asia/Shanghai",
+      sourceSession: { title: "实现日报生成" },
+      content: [{ kind: "fact", text: "完成日报生成的首个纵向闭环" }]
+    } } }
+  ]);
+  assert.equal(setup[1].result.isError, false);
+
+  const prepared = await callMcp([
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "worklog_daily_prepare", arguments: {
+      workspacePath,
+      operationId: "prepare-daily-1",
+      logDate: "2026-08-13",
+      strategyVersion: "daily-v1",
+      modelId: "codex-current",
+      maxSnapshotsPerBatch: 1
+    } } }
+  ]);
+  const preparation = prepared[0].result.structuredContent;
+  assert.equal(preparation.batch.snapshots.length, 1);
+  assert.equal(preparation.remainingBatchCount, 0);
+
+  const snapshotId = preparation.batch.snapshots[0].snapshotId;
+  const saved = await callMcp([
+    { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "worklog_daily_save_batch", arguments: {
+      workspacePath,
+      operationId: "save-daily-batch-1",
+      generationId: preparation.generationId,
+      batchId: preparation.batch.batchId,
+      workItems: [{
+        mergeKey: "daily-generation",
+        content: [{ kind: "fact", text: "完成日报生成的首个纵向闭环", snapshotIds: [snapshotId] }],
+        results: [{ kind: "fact", text: "真实日志库已可保存日报版本", snapshotIds: [snapshotId] }]
+      }]
+    } } }
+  ]);
+  const batchResult = saved[0].result.structuredContent;
+  assert.equal(batchResult.status, "ready");
+  assert.equal(batchResult.workItems.length, 1);
+
+  const statementIds = Object.values(batchResult.workItems[0].sections).flat().map((statement) => statement.statementId);
+  const finalized = await callMcp([
+    { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "worklog_daily_finalize", arguments: {
+      workspacePath,
+      operationId: "finalize-daily-1",
+      generationId: preparation.generationId,
+      draft: {
+        sections: [{
+          heading: "今日完成",
+          entries: [{ text: "完成日报生成闭环，结果已保存到真实日志库。", evidenceStatementIds: statementIds }]
+        }]
+      }
+    } } }
+  ]);
+  const draft = finalized[0].result.structuredContent;
+  const initialized = setup[0].result.structuredContent;
+  const markdown = await readFile(draft.markdownPath, "utf8");
+  const records = JSON.parse(await readFile(path.join(initialized.libraryPath, "daily-generations.json"), "utf8"));
+
+  assert.equal(draft.version, 1);
+  assert.equal(draft.status, "draft");
+  assert.equal(markdown, "# 2026-08-13 日报\n\n## 今日完成\n\n- 完成日报生成闭环，结果已保存到真实日志库。\n");
+  assert.equal(records[0].status, "completed");
+  assert.equal(records[0].strategy_version, "daily-v1");
+  assert.equal(records[0].model_id, "codex-current");
+  assert.match(records[0].input_hash, /^[0-9a-f]{64}$/);
+  assert.equal(records[0].output_version, 1);
+});
+
+test("splits and merges work items while enforcing fact and inference evidence", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-daily-merge-"));
+  const service = createWorklogService();
+  await service.initializeWorkspace({ workspacePath });
+  const first = await service.includeSession({
+    workspacePath,
+    operationId: "merge-source-1",
+    logDate: "2026-08-13",
+    timezone: "Asia/Shanghai",
+    sourceSession: { title: "多主题会话" },
+    content: [{ kind: "fact", text: "实现日报生成，同时排查纳入问题" }]
+  });
+  const second = await service.includeSession({
+    workspacePath,
+    operationId: "merge-source-2",
+    logDate: "2026-08-13",
+    timezone: "Asia/Shanghai",
+    sourceSession: { title: "日报补充讨论" },
+    content: [{ kind: "fact", text: "补充日报生成的验证结果" }]
+  });
+  const invalidFactPrepared = await service.prepareDaily({
+    workspacePath,
+    operationId: "invalid-fact-prepare",
+    logDate: "2026-08-13",
+    strategyVersion: "daily-v1",
+    maxSnapshotsPerBatch: 2
+  });
+
+  await assert.rejects(
+    service.saveDailyBatch({
+      workspacePath,
+      operationId: "invalid-fact",
+      generationId: invalidFactPrepared.generationId,
+      batchId: invalidFactPrepared.batch.batchId,
+      workItems: [{ mergeKey: "invalid", content: [{ kind: "fact", text: "缺少来源" }] }]
+    }),
+    { code: "INVALID_GENERATION_OUTPUT" }
+  );
+  const invalidMergeKeyPrepared = await service.prepareDaily({
+    workspacePath,
+    operationId: "invalid-merge-key-prepare",
+    logDate: "2026-08-13",
+    strategyVersion: "daily-v1",
+    maxSnapshotsPerBatch: 2
+  });
+  await assert.rejects(
+    service.saveDailyBatch({
+      workspacePath,
+      operationId: "invalid-merge-key",
+      generationId: invalidMergeKeyPrepared.generationId,
+      batchId: invalidMergeKeyPrepared.batch.batchId,
+      workItems: [{
+        mergeKey: "",
+        content: [{ kind: "fact", text: "无法归并的事项", snapshotIds: [first.snapshotId] }]
+      }]
+    }),
+    (error) => error.code === "INVALID_GENERATION_OUTPUT"
+      && error.details.repairAttempt === 1
+      && error.details.retryAllowed === true
+  );
+  const unexpectedSectionPrepared = await service.prepareDaily({
+    workspacePath,
+    operationId: "unexpected-section-prepare",
+    logDate: "2026-08-13",
+    strategyVersion: "daily-v1",
+    maxSnapshotsPerBatch: 2
+  });
+  await assert.rejects(
+    service.saveDailyBatch({
+      workspacePath,
+      operationId: "unexpected-section",
+      generationId: unexpectedSectionPrepared.generationId,
+      batchId: unexpectedSectionPrepared.batch.batchId,
+      workItems: [{
+        mergeKey: "unexpected",
+        content: [{ kind: "fact", text: "合法工作内容", snapshotIds: [first.snapshotId] }],
+        summary: [{ kind: "fact", text: "不受支持的栏目", snapshotIds: [first.snapshotId] }]
+      }]
+    }),
+    { code: "INVALID_GENERATION_OUTPUT" }
+  );
+  const invalidInferencePrepared = await service.prepareDaily({
+    workspacePath,
+    operationId: "invalid-inference-prepare",
+    logDate: "2026-08-13",
+    strategyVersion: "daily-v1",
+    maxSnapshotsPerBatch: 2
+  });
+  await assert.rejects(
+    service.saveDailyBatch({
+      workspacePath,
+      operationId: "invalid-inference",
+      generationId: invalidInferencePrepared.generationId,
+      batchId: invalidInferencePrepared.batch.batchId,
+      workItems: [{ mergeKey: "invalid", content: [{ kind: "inference", text: "缺少依据与置信度" }] }]
+    }),
+    { code: "INVALID_GENERATION_OUTPUT" }
+  );
+  const prepared = await service.prepareDaily({
+    workspacePath,
+    operationId: "merge-prepare",
+    logDate: "2026-08-13",
+    strategyVersion: "daily-v1",
+    maxSnapshotsPerBatch: 2
+  });
+
+  const saved = await service.saveDailyBatch({
+    workspacePath,
+    operationId: "merge-save",
+    generationId: prepared.generationId,
+    batchId: prepared.batch.batchId,
+    workItems: [
+      {
+        mergeKey: "daily-generation",
+        content: [{ kind: "fact", text: "实现日报生成闭环", snapshotIds: [first.snapshotId] }],
+        results: [{
+          kind: "inference",
+          text: "日报生成接口已接近稳定",
+          basis: "正常生成闭环已经通过真实日志库测试",
+          confidence: "medium",
+          userConfirmed: false
+        }]
+      },
+      {
+        mergeKey: "inclusion-fix",
+        content: [{ kind: "fact", text: "排查纳入问题", snapshotIds: [first.snapshotId] }]
+      },
+      {
+        mergeKey: "daily-generation",
+        results: [{ kind: "fact", text: "补充验证结果已通过", snapshotIds: [second.snapshotId] }],
+        risks: []
+      }
+    ]
+  });
+
+  assert.equal(saved.workItems.length, 2);
+  const dailyItem = saved.workItems.find((item) => item.mergeKey === "daily-generation");
+  assert.equal(dailyItem.sections.content.length, 1);
+  assert.equal(dailyItem.sections.results.length, 2);
+  assert.equal("risks" in dailyItem.sections, false);
+  assert.equal(dailyItem.sections.results[0].kind, "inference");
+  assert.equal(dailyItem.sections.results[0].confidence, "medium");
+  assert.equal(dailyItem.sections.results[0].userConfirmed, false);
+});
+
+test("retries only a failed snapshot batch and requires explicit exclusion before finalizing", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-daily-retry-"));
+  const service = createWorklogService();
+  await service.initializeWorkspace({ workspacePath });
+  for (const [index, text] of ["第一批事实", "第二批事实"].entries()) {
+    await service.includeSession({
+      workspacePath,
+      operationId: `retry-source-${index}`,
+      logDate: "2026-08-13",
+      timezone: "Asia/Shanghai",
+      sourceSession: { title: `来源 ${index + 1}` },
+      content: [{ kind: "fact", text }]
+    });
+  }
+  const prepared = await service.prepareDaily({
+    workspacePath,
+    operationId: "retry-prepare",
+    logDate: "2026-08-13",
+    strategyVersion: "daily-v1",
+    maxSnapshotsPerBatch: 1
+  });
+  const firstSaved = await service.saveDailyBatch({
+    workspacePath,
+    operationId: "retry-save-first",
+    generationId: prepared.generationId,
+    batchId: prepared.batch.batchId,
+    workItems: [{
+      mergeKey: "first",
+      content: [{ kind: "fact", text: "处理第一批事实", snapshotIds: [prepared.batch.snapshots[0].snapshotId] }]
+    }]
+  });
+  assert.equal(firstSaved.nextBatch.snapshots.length, 1);
+
+  const failed = await service.saveDailyBatch({
+    workspacePath,
+    operationId: "retry-fail-second",
+    generationId: prepared.generationId,
+    batchId: firstSaved.nextBatch.batchId,
+    failure: { code: "MODEL_OUTPUT_INTERRUPTED", message: "结构化响应中断" }
+  });
+  assert.equal(failed.status, "incomplete");
+  assert.equal(failed.retryBatch.batchId, firstSaved.nextBatch.batchId);
+  assert.equal(failed.retryBatch.retryCount, 1);
+
+  await assert.rejects(
+    service.finalizeDaily({
+      workspacePath,
+      operationId: "retry-finalize-too-soon",
+      generationId: prepared.generationId,
+      draft: { sections: [{ heading: "今日完成", entries: [{ text: "只处理了第一批", evidenceStatementIds: [firstSaved.workItems[0].sections.content[0].statementId] }] }] }
+    }),
+    { code: "GENERATION_INCOMPLETE" }
+  );
+
+  const excluded = await service.saveDailyBatch({
+    workspacePath,
+    operationId: "retry-exclude-second",
+    generationId: prepared.generationId,
+    batchId: firstSaved.nextBatch.batchId,
+    exclude: { userConfirmed: true, reason: "用户确认该来源无法恢复且不纳入本次日报" }
+  });
+  assert.equal(excluded.status, "ready");
+  assert.equal(excluded.excludedInputs.length, 1);
+
+  const draft = await service.finalizeDaily({
+    workspacePath,
+    operationId: "retry-finalize-after-exclusion",
+    generationId: prepared.generationId,
+    draft: { sections: [{ heading: "今日完成", entries: [{ text: "处理第一批事实", evidenceStatementIds: [firstSaved.workItems[0].sections.content[0].statementId] }] }] }
+  });
+  assert.equal(draft.version, 1);
+});
+
+test("retries a failed batch without reprocessing completed batches", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-daily-recover-"));
+  const service = createWorklogService();
+  await service.initializeWorkspace({ workspacePath });
+  for (const [index, text] of ["已完成的第一批", "一度失败的第二批"].entries()) {
+    await service.includeSession({
+      workspacePath,
+      operationId: `recover-source-${index}`,
+      logDate: "2026-08-13",
+      timezone: "Asia/Shanghai",
+      sourceSession: { title: `恢复来源 ${index + 1}` },
+      content: [{ kind: "fact", text }]
+    });
+  }
+  const prepared = await service.prepareDaily({
+    workspacePath,
+    operationId: "recover-prepare",
+    logDate: "2026-08-13",
+    strategyVersion: "daily-v1",
+    maxSnapshotsPerBatch: 1
+  });
+  const first = await service.saveDailyBatch({
+    workspacePath,
+    operationId: "recover-first",
+    generationId: prepared.generationId,
+    batchId: prepared.batch.batchId,
+    workItems: [{
+      mergeKey: "first-completed",
+      content: [{ kind: "fact", text: "已完成的第一批", snapshotIds: [prepared.batch.snapshots[0].snapshotId] }]
+    }]
+  });
+  const failedBatchId = first.nextBatch.batchId;
+  const failedSnapshotId = first.nextBatch.snapshots[0].snapshotId;
+  await service.saveDailyBatch({
+    workspacePath,
+    operationId: "recover-failure",
+    generationId: prepared.generationId,
+    batchId: failedBatchId,
+    failure: { code: "MODEL_OUTPUT_INTERRUPTED", message: "第二批响应中断" }
+  });
+
+  const recovered = await service.saveDailyBatch({
+    workspacePath,
+    operationId: "recover-second",
+    generationId: prepared.generationId,
+    batchId: failedBatchId,
+    workItems: [{
+      mergeKey: "second-recovered",
+      content: [{ kind: "fact", text: "第二批重试成功", snapshotIds: [failedSnapshotId] }]
+    }]
+  });
+
+  assert.equal(recovered.status, "ready");
+  assert.equal(recovered.workItems.length, 2);
+  assert.equal(recovered.workItems.filter((item) => item.mergeKey === "first-completed").length, 1);
+  const statementIds = recovered.workItems.flatMap((item) => item.sections.content.map((statement) => statement.statementId));
+  const draft = await service.finalizeDaily({
+    workspacePath,
+    operationId: "recover-finalize",
+    generationId: prepared.generationId,
+    draft: {
+      sections: [{
+        heading: "今日完成",
+        entries: [{ text: "两个批次均已处理完成。", evidenceStatementIds: statementIds }]
+      }]
+    }
+  });
+  assert.equal(draft.version, 1);
+});
+
+test("stops schema repair after two failures and blocks conflicts or unconfirmed inference", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-daily-gates-"));
+  const service = createWorklogService();
+  await service.initializeWorkspace({ workspacePath });
+  const included = await service.includeSession({
+    workspacePath,
+    operationId: "gate-source",
+    logDate: "2026-08-13",
+    timezone: "Asia/Shanghai",
+    sourceSession: { title: "门禁来源" },
+    content: [{ kind: "fact", text: "存在需要确认的判断" }]
+  });
+  const prepared = await service.prepareDaily({
+    workspacePath,
+    operationId: "gate-prepare",
+    logDate: "2026-08-13",
+    strategyVersion: "daily-v1"
+  });
+  for (const [attempt, operationId] of [[1, "gate-invalid-1"], [2, "gate-invalid-2"]]) {
+    await assert.rejects(
+      service.saveDailyBatch({
+        workspacePath,
+        operationId,
+        generationId: prepared.generationId,
+        batchId: prepared.batch.batchId,
+        workItems: [{ mergeKey: "gate", content: [{ kind: "inference", text: "缺少依据" }] }]
+      }),
+      (error) => error.code === "INVALID_GENERATION_OUTPUT"
+        && error.details.repairAttempt === attempt
+      && error.details.retryAllowed === (attempt < 2)
+    );
+  }
+
+  await assert.rejects(
+    service.saveDailyBatch({
+      workspacePath,
+      operationId: "gate-third-attempt",
+      generationId: prepared.generationId,
+      batchId: prepared.batch.batchId,
+      workItems: [{
+        mergeKey: "gate",
+        content: [{ kind: "fact", text: "第三次自动尝试不应落库", snapshotIds: [included.snapshotId] }]
+      }]
+    }),
+    { code: "GENERATION_REPAIR_LIMIT" }
+  );
+
+  const conflictPrepared = await service.prepareDaily({
+    workspacePath,
+    operationId: "gate-conflict-prepare",
+    logDate: "2026-08-13",
+    strategyVersion: "daily-v1"
+  });
+
+  const saved = await service.saveDailyBatch({
+    workspacePath,
+    operationId: "gate-valid",
+    generationId: conflictPrepared.generationId,
+    batchId: conflictPrepared.batch.batchId,
+    workItems: [{
+      mergeKey: "gate",
+      content: [{ kind: "fact", text: "记录门禁事实", snapshotIds: [included.snapshotId] }],
+      results: [{ kind: "inference", text: "接口可投入使用", basis: "当前只有局部验证", confidence: "low" }]
+    }],
+    conflicts: [{ description: "对接口是否可投入使用存在相反判断", resolved: false }]
+  });
+  const inferenceId = saved.workItems[0].sections.results[0].statementId;
+  await assert.rejects(
+    service.finalizeDaily({
+      workspacePath,
+      operationId: "gate-conflict-finalize",
+      generationId: conflictPrepared.generationId,
+      draft: { sections: [{ heading: "今日完成", entries: [{ text: "接口可投入使用", evidenceStatementIds: [inferenceId] }] }] }
+    }),
+    (error) => error.code === "GENERATION_BLOCKED"
+      && error.details.unresolvedConflictCount === 1
+      && error.details.unconfirmedInferenceCount === 1
+  );
+});
+
+test("records at most two daily draft schema repair attempts", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-daily-draft-repair-"));
+  const service = createWorklogService();
+  const initialized = await service.initializeWorkspace({ workspacePath });
+  const included = await service.includeSession({
+    workspacePath,
+    operationId: "draft-repair-source",
+    logDate: "2026-08-13",
+    timezone: "Asia/Shanghai",
+    sourceSession: { title: "成稿修复" },
+    content: [{ kind: "fact", text: "验证成稿结构修复上限" }]
+  });
+  const prepared = await service.prepareDaily({
+    workspacePath,
+    operationId: "draft-repair-prepare",
+    logDate: "2026-08-13",
+    strategyVersion: "daily-v1"
+  });
+  const saved = await service.saveDailyBatch({
+    workspacePath,
+    operationId: "draft-repair-save",
+    generationId: prepared.generationId,
+    batchId: prepared.batch.batchId,
+    workItems: [{
+      mergeKey: "draft-repair",
+      content: [{ kind: "fact", text: "验证成稿结构修复上限", snapshotIds: [included.snapshotId] }]
+    }]
+  });
+  const statementId = saved.workItems[0].sections.content[0].statementId;
+
+  for (const [attempt, operationId] of [[1, "draft-repair-invalid-1"], [2, "draft-repair-invalid-2"]]) {
+    await assert.rejects(
+      service.finalizeDaily({
+        workspacePath,
+        operationId,
+        generationId: prepared.generationId,
+        draft: { sections: [{ heading: "", entries: [{ text: "无效成稿", evidenceStatementIds: [statementId] }] }] }
+      }),
+      (error) => error.code === "INVALID_GENERATION_OUTPUT"
+        && error.details.repairAttempt === attempt
+        && error.details.retryAllowed === (attempt < 2)
+    );
+  }
+  await assert.rejects(
+    service.finalizeDaily({
+      workspacePath,
+      operationId: "draft-repair-third",
+      generationId: prepared.generationId,
+      draft: { sections: [{ heading: "今日完成", entries: [{ text: "第三次自动尝试", evidenceStatementIds: [statementId] }] }] }
+    }),
+    { code: "GENERATION_REPAIR_LIMIT" }
+  );
+  const generations = JSON.parse(await readFile(path.join(initialized.libraryPath, "daily-generations.json"), "utf8"));
+  const generation = generations.find((item) => item.generation_id === prepared.generationId);
+  assert.equal(generation.validation_results.filter((result) => result.stage === "finalize" && !result.valid).length, 2);
+});
+
+test("preserves correction relationships while merging snapshot batches", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-daily-correction-"));
+  const service = createWorklogService();
+  await service.initializeWorkspace({ workspacePath });
+  for (const [index, text] of ["首次记录的结论", "用户修正后的结论"].entries()) {
+    await service.includeSession({
+      workspacePath,
+      operationId: `correction-source-${index}`,
+      logDate: "2026-08-13",
+      timezone: "Asia/Shanghai",
+      sourceSession: { title: `修正来源 ${index + 1}` },
+      content: [{ kind: "fact", text }]
+    });
+  }
+  const prepared = await service.prepareDaily({
+    workspacePath,
+    operationId: "correction-prepare",
+    logDate: "2026-08-13",
+    strategyVersion: "daily-v1",
+    maxSnapshotsPerBatch: 1
+  });
+  const original = await service.saveDailyBatch({
+    workspacePath,
+    operationId: "correction-original",
+    generationId: prepared.generationId,
+    batchId: prepared.batch.batchId,
+    workItems: [{
+      mergeKey: "original-conclusion",
+      content: [{ kind: "fact", text: "首次记录的结论", snapshotIds: [prepared.batch.snapshots[0].snapshotId] }]
+    }]
+  });
+  const corrected = await service.saveDailyBatch({
+    workspacePath,
+    operationId: "correction-replacement",
+    generationId: prepared.generationId,
+    batchId: original.nextBatch.batchId,
+    workItems: [{
+      mergeKey: "corrected-conclusion",
+      correctsWorkItemId: original.workItems[0].workItemId,
+      content: [{ kind: "fact", text: "用户修正后的结论", snapshotIds: [original.nextBatch.snapshots[0].snapshotId] }],
+      risks: [{ kind: "fact", text: "旧结论可能仍在外部流转", snapshotIds: [original.nextBatch.snapshots[0].snapshotId] }],
+      nextSteps: [{ kind: "fact", text: "同步更正后的结论", snapshotIds: [original.nextBatch.snapshots[0].snapshotId] }]
+    }]
+  });
+
+  const correction = corrected.workItems.find((item) => item.mergeKey === "corrected-conclusion");
+  assert.equal(correction.correctsWorkItemId, original.workItems[0].workItemId);
+  assert.equal(correction.sections.risks[0].text, "旧结论可能仍在外部流转");
+  assert.equal(correction.sections.nextSteps[0].text, "同步更正后的结论");
+});
+
+test("regenerates to a new immutable version and rejects changed input under one operation ID", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-daily-versions-"));
+  const service = createWorklogService();
+  const initialized = await service.initializeWorkspace({ workspacePath });
+  const included = await service.includeSession({
+    workspacePath,
+    operationId: "versions-source",
+    logDate: "2026-08-13",
+    timezone: "Asia/Shanghai",
+    sourceSession: { title: "版本化日报" },
+    content: [{ kind: "fact", text: "验证日报版本不可变" }]
+  });
+
+  async function generate(sequence, text) {
+    const preparationRequest = {
+      workspacePath,
+      operationId: `versions-prepare-${sequence}`,
+      logDate: "2026-08-13",
+      strategyVersion: "daily-v1"
+    };
+    const prepared = await service.prepareDaily(preparationRequest);
+    const saved = await service.saveDailyBatch({
+      workspacePath,
+      operationId: `versions-save-${sequence}`,
+      generationId: prepared.generationId,
+      batchId: prepared.batch.batchId,
+      workItems: [{
+        mergeKey: "versions",
+        content: [{ kind: "fact", text: "验证日报版本不可变", snapshotIds: [included.snapshotId] }]
+      }]
+    });
+    const statementId = saved.workItems[0].sections.content[0].statementId;
+    const finalizeRequest = {
+      workspacePath,
+      operationId: `versions-finalize-${sequence}`,
+      generationId: prepared.generationId,
+      draft: { sections: [{ heading: "今日完成", entries: [{ text, evidenceStatementIds: [statementId] }] }] }
+    };
+    const finalized = await service.finalizeDaily(finalizeRequest);
+    return { preparationRequest, prepared, finalizeRequest, finalized };
+  }
+
+  const first = await generate(1, "生成第一版日报。 ");
+  const firstContent = await readFile(first.finalized.markdownPath, "utf8");
+  const retried = await service.finalizeDaily(first.finalizeRequest);
+  assert.equal(retried.dailyDraftId, first.finalized.dailyDraftId);
+  assert.equal(retried.duplicate, true);
+
+  await assert.rejects(
+    service.prepareDaily({ ...first.preparationRequest, strategyVersion: "changed-strategy" }),
+    { code: "OPERATION_CONFLICT" }
+  );
+  await assert.rejects(
+    service.finalizeDaily({
+      ...first.finalizeRequest,
+      draft: { sections: [{ heading: "今日完成", entries: [{ text: "改变后的输入", evidenceStatementIds: first.finalizeRequest.draft.sections[0].entries[0].evidenceStatementIds }] }] }
+    }),
+    { code: "OPERATION_CONFLICT" }
+  );
+
+  const second = await generate(2, "生成第二版日报。");
+  assert.equal(second.finalized.version, 2);
+  assert.equal(await readFile(first.finalized.markdownPath, "utf8"), firstContent);
+  assert.notEqual(second.finalized.markdownPath, first.finalized.markdownPath);
+  const drafts = JSON.parse(await readFile(path.join(initialized.libraryPath, "daily-drafts.json"), "utf8"));
+  assert.deepEqual(drafts.map((draft) => draft.version), [1, 2]);
+});
+
+test("publishes the worklog-daily skill as the three-stage generation workflow", async () => {
+  const skillPath = path.resolve(import.meta.dirname, "../skills/worklog-daily/SKILL.md");
+  const skill = await readFile(skillPath, "utf8");
+
+  assert.match(skill, /^---\nname: worklog-daily\n/);
+  assert.match(skill, /\$worklog-daily/);
+  assert.match(skill, /worklog_daily_prepare/);
+  assert.match(skill, /worklog_daily_save_batch/);
+  assert.match(skill, /worklog_daily_finalize/);
+  assert.match(skill, /最多两次/);
+  assert.match(skill, /用户明确确认排除/);
+  assert.match(skill, /未解决冲突/);
+  assert.match(skill, /fact/);
+  assert.match(skill, /inference/);
 });

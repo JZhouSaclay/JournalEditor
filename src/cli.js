@@ -9,7 +9,7 @@ function option(args, name) {
 }
 
 async function readInput(inputPath) {
-  if (!inputPath) throw new WorklogError("INVALID_REQUEST", "include 需要 --input <file|->");
+  if (!inputPath) throw new WorklogError("INVALID_REQUEST", "该命令需要 --input <file|->");
   if (inputPath === "-") {
     const chunks = [];
     for await (const chunk of process.stdin) chunks.push(chunk);
@@ -29,8 +29,17 @@ async function main() {
     });
   } else if (command === "include") {
     result = await service.includeSession(await readInput(option(args, "--input")));
+  } else if (command === "daily-prepare") {
+    result = await service.prepareDaily(await readInput(option(args, "--input")));
+  } else if (command === "daily-save-batch") {
+    result = await service.saveDailyBatch(await readInput(option(args, "--input")));
+  } else if (command === "daily-finalize") {
+    result = await service.finalizeDaily(await readInput(option(args, "--input")));
   } else {
-    throw new WorklogError("INVALID_COMMAND", "用法：worklog initialize [--workspace PATH] [--library PATH] | worklog include --input <FILE|->");
+    throw new WorklogError(
+      "INVALID_COMMAND",
+      "用法：worklog initialize [--workspace PATH] [--library PATH] | worklog <include|daily-prepare|daily-save-batch|daily-finalize> --input <FILE|->"
+    );
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }

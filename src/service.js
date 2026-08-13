@@ -2,12 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import {
   access,
+  link,
   mkdir,
   open,
   readFile,
   rename,
-  rm,
-  stat
+  rm
 } from "node:fs/promises";
 import path from "node:path";
 
@@ -16,6 +16,7 @@ import { WorklogError } from "./errors.js";
 const CONFIG_FILE = ".codex-worklog.json";
 const DEFAULT_LIBRARY = ".codex-logs";
 const SCHEMA_VERSION = 1;
+const WORK_ITEM_SECTIONS = new Set(["content", "results", "thoughts", "risks", "nextSteps"]);
 
 function stableJson(value) {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
@@ -27,6 +28,19 @@ function stableJson(value) {
 
 function hash(value) {
   return createHash("sha256").update(stableJson(value)).digest("hex");
+}
+
+function operationFingerprint(type, workspaceId, request, normalized = {}) {
+  const { workspacePath: _workspacePath, operationId: _operationId, ...businessInput } = request;
+  return hash({ type, workspaceId, ...businessInput, ...normalized });
+}
+
+function duplicateResult(prior, fingerprint, operationId) {
+  if (!prior) return null;
+  if (prior.input_fingerprint !== fingerprint) {
+    throw new WorklogError("OPERATION_CONFLICT", "同一操作 ID 已用于不同输入", { operationId });
+  }
+  return { ...prior.result, duplicate: true };
 }
 
 async function readJson(filePath, fallback) {
@@ -60,6 +74,24 @@ async function atomicWriteJson(filePath, value) {
   await syncDirectory(path.dirname(filePath));
 }
 
+async function atomicCreateText(filePath, value) {
+  await mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const temporaryPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  const handle = await open(temporaryPath, "wx", 0o600);
+  try {
+    await handle.writeFile(value, "utf8");
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  try {
+    await link(temporaryPath, filePath);
+    await syncDirectory(path.dirname(filePath));
+  } finally {
+    await rm(temporaryPath, { force: true });
+  }
+}
+
 async function withLibraryLock(libraryPath, timeoutMs, action) {
   const lockPath = path.join(libraryPath, ".write.lock");
   const deadline = Date.now() + timeoutMs;
@@ -88,6 +120,106 @@ function requireString(value, field) {
   if (typeof value !== "string" || value.trim() === "") {
     throw new WorklogError("INVALID_REQUEST", `${field} 必须是非空字符串`, { field });
   }
+}
+
+function requireGeneratedString(value, field) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new WorklogError("INVALID_GENERATION_OUTPUT", `${field} 必须是非空字符串`);
+  }
+}
+
+function requireLogDate(value) {
+  requireString(value, "logDate");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new WorklogError("INVALID_REQUEST", "logDate 必须使用 YYYY-MM-DD 格式", { field: "logDate" });
+  }
+}
+
+function publicStatement(statement) {
+  return {
+    statementId: statement.statement_id,
+    kind: statement.kind,
+    text: statement.text,
+    ...(statement.snapshot_ids ? { snapshotIds: statement.snapshot_ids } : {}),
+    ...(statement.basis ? { basis: statement.basis } : {}),
+    ...(statement.confidence ? { confidence: statement.confidence } : {}),
+    ...(statement.user_confirmed !== undefined ? { userConfirmed: statement.user_confirmed } : {})
+  };
+}
+
+function publicWorkItem(workItem) {
+  return {
+    workItemId: workItem.work_item_id,
+    mergeKey: workItem.merge_key,
+    ...(workItem.corrects_work_item_id ? { correctsWorkItemId: workItem.corrects_work_item_id } : {}),
+    sections: Object.fromEntries(
+      Object.entries(workItem.sections).map(([section, statements]) => [section, statements.map(publicStatement)])
+    )
+  };
+}
+
+function validateAndStoreStatement(statement, section, generation) {
+  if (typeof statement.text !== "string" || statement.text.trim() === "") {
+    throw new WorklogError("INVALID_GENERATION_OUTPUT", `${section} 中的陈述文本必须是非空字符串`);
+  }
+  if (statement.kind === "fact") {
+    if (!Array.isArray(statement.snapshotIds) || statement.snapshotIds.length === 0) {
+      throw new WorklogError("INVALID_GENERATION_OUTPUT", "事实陈述必须关联至少一个来源快照");
+    }
+    const invalidSnapshotIds = statement.snapshotIds.filter((snapshotId) => !generation.input_snapshot_ids.includes(snapshotId));
+    if (invalidSnapshotIds.length > 0) {
+      throw new WorklogError("INVALID_GENERATION_OUTPUT", "事实陈述引用了不属于本次生成的来源快照", { invalidSnapshotIds });
+    }
+  } else if (statement.kind === "inference") {
+    if (typeof statement.basis !== "string" || statement.basis.trim() === "") {
+      throw new WorklogError("INVALID_GENERATION_OUTPUT", "推断陈述必须提供依据");
+    }
+    if (!["low", "medium", "high"].includes(statement.confidence)) {
+      throw new WorklogError("INVALID_GENERATION_OUTPUT", "推断陈述必须提供 low、medium 或 high 置信度");
+    }
+    if (statement.userConfirmed !== undefined && typeof statement.userConfirmed !== "boolean") {
+      throw new WorklogError("INVALID_GENERATION_OUTPUT", "userConfirmed 必须是布尔值");
+    }
+  } else {
+    throw new WorklogError("INVALID_GENERATION_OUTPUT", "陈述 kind 必须是 fact 或 inference");
+  }
+  return {
+    statement_id: randomUUID(),
+    kind: statement.kind,
+    text: statement.text,
+    ...(statement.kind === "fact" ? { snapshot_ids: [...new Set(statement.snapshotIds)] } : {}),
+    ...(statement.kind === "inference" ? {
+      basis: statement.basis,
+      confidence: statement.confidence,
+      user_confirmed: statement.userConfirmed ?? false
+    } : {})
+  };
+}
+
+function renderDailyMarkdown(logDate, draft) {
+  const sections = draft.sections.map((section) => {
+    const entries = section.entries.map((entry) => `- ${entry.text}`).join("\n");
+    return `## ${section.heading}\n\n${entries}`;
+  });
+  return `# ${logDate} 日报\n\n${sections.join("\n\n")}\n`;
+}
+
+function publicBatch(batch, snapshots, sources) {
+  return {
+    batchId: batch.batch_id,
+    retryCount: batch.retry_count,
+    snapshots: batch.snapshot_ids.map((snapshotId) => {
+      const snapshot = snapshots.find((item) => item.snapshot_id === snapshotId);
+      const source = sources.find((item) => item.source_id === snapshot.source_id);
+      return {
+        snapshotId: snapshot.snapshot_id,
+        sourceSessionId: snapshot.source_id,
+        sourceTitle: source?.title ?? null,
+        includedAt: snapshot.included_at,
+        content: snapshot.content
+      };
+    })
+  };
 }
 
 function resolveLibraryPath(workspacePath, configuredPath = DEFAULT_LIBRARY) {
@@ -142,6 +274,9 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
       await atomicWriteJson(path.join(libraryPath, "sources.json"), []);
       await atomicWriteJson(path.join(libraryPath, "snapshots.json"), []);
       await atomicWriteJson(path.join(libraryPath, "operations.json"), []);
+      await atomicWriteJson(path.join(libraryPath, "work-items.json"), []);
+      await atomicWriteJson(path.join(libraryPath, "daily-drafts.json"), []);
+      await atomicWriteJson(path.join(libraryPath, "daily-generations.json"), []);
       await atomicWriteJson(configPath, { workspace_id: workspaceId, library_path: configuredLibraryPath });
       return { workspaceId, libraryPath, created: true };
     });
@@ -248,7 +383,400 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
     });
   }
 
-  return { initializeWorkspace, includeSession, locateWorkspace };
+  async function prepareDaily(request = {}) {
+    for (const field of ["workspacePath", "operationId", "strategyVersion"]) requireString(request[field], field);
+    requireLogDate(request.logDate);
+    const maxSnapshotsPerBatch = request.maxSnapshotsPerBatch ?? 8;
+    if (!Number.isInteger(maxSnapshotsPerBatch) || maxSnapshotsPerBatch < 1) {
+      throw new WorklogError("INVALID_REQUEST", "maxSnapshotsPerBatch 必须是正整数", { field: "maxSnapshotsPerBatch" });
+    }
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const fingerprint = operationFingerprint("prepare_daily", workspaceId, request, {
+      maxSnapshotsPerBatch,
+      modelId: request.modelId ?? "unknown"
+    });
+
+    return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
+      const operationsPath = path.join(libraryPath, "operations.json");
+      const generationsPath = path.join(libraryPath, "daily-generations.json");
+      const operations = await readJson(operationsPath, []);
+      const prior = operations.find((operation) => operation.operation_id === request.operationId && operation.type === "prepare_daily");
+      const duplicate = duplicateResult(prior, fingerprint, request.operationId);
+      if (duplicate) return duplicate;
+
+      const snapshots = (await readJson(path.join(libraryPath, "snapshots.json"), []))
+        .filter((snapshot) => snapshot.log_date === request.logDate && snapshot.retention_status !== "deleted");
+      if (snapshots.length === 0) {
+        throw new WorklogError("NO_INCLUSION_SNAPSHOTS", "指定日志日没有可用于生成日报的纳入快照", { logDate: request.logDate });
+      }
+      const sources = await readJson(path.join(libraryPath, "sources.json"), []);
+      const generationId = randomUUID();
+      const batches = [];
+      for (let index = 0; index < snapshots.length; index += maxSnapshotsPerBatch) {
+        batches.push({
+          batch_id: randomUUID(),
+          snapshot_ids: snapshots.slice(index, index + maxSnapshotsPerBatch).map((snapshot) => snapshot.snapshot_id),
+          status: "pending",
+          retry_count: 0,
+          validation_failures: []
+        });
+      }
+      const generation = {
+        generation_id: generationId,
+        type: "daily",
+        log_date: request.logDate,
+        input_snapshot_ids: snapshots.map((snapshot) => snapshot.snapshot_id),
+        input_hash: hash(snapshots.map((snapshot) => ({ snapshot_id: snapshot.snapshot_id, content_hash: snapshot.content_hash }))),
+        strategy_version: request.strategyVersion,
+        model_id: request.modelId ?? "unknown",
+        status: "extracting",
+        batches,
+        work_items: [],
+        conflicts: [],
+        excluded_inputs: [],
+        validation_results: [],
+        retry_count: 0,
+        created_at: now().toISOString(),
+        output_version: null
+      };
+      const generations = await readJson(generationsPath, []);
+      generations.push(generation);
+      const firstBatch = batches[0];
+      const result = {
+        workspaceId,
+        generationId,
+        logDate: request.logDate,
+        inputHash: generation.input_hash,
+        batch: publicBatch(firstBatch, snapshots, sources),
+        remainingBatchCount: batches.length - 1,
+        duplicate: false
+      };
+      operations.push({
+        operation_id: request.operationId,
+        type: "prepare_daily",
+        input_fingerprint: fingerprint,
+        result,
+        completed_at: now().toISOString()
+      });
+      await atomicWriteJson(generationsPath, generations);
+      await atomicWriteJson(operationsPath, operations);
+      return result;
+    });
+  }
+
+  async function saveDailyBatch(request = {}) {
+    for (const field of ["workspacePath", "operationId", "generationId", "batchId"]) requireString(request[field], field);
+    const modes = [Array.isArray(request.workItems) && request.workItems.length > 0, Boolean(request.failure), Boolean(request.exclude)];
+    if (modes.filter(Boolean).length !== 1) {
+      throw new WorklogError("INVALID_REQUEST", "必须且只能提供 workItems、failure 或 exclude 其中一种批次结果");
+    }
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const fingerprint = operationFingerprint("save_daily_batch", workspaceId, request);
+
+    return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
+      const operationsPath = path.join(libraryPath, "operations.json");
+      const generationsPath = path.join(libraryPath, "daily-generations.json");
+      const operations = await readJson(operationsPath, []);
+      const prior = operations.find((operation) => operation.operation_id === request.operationId && operation.type === "save_daily_batch");
+      const duplicate = duplicateResult(prior, fingerprint, request.operationId);
+      if (duplicate) return duplicate;
+      const generations = await readJson(generationsPath, []);
+      const generationIndex = generations.findIndex((item) => item.generation_id === request.generationId);
+      const generation = generations[generationIndex];
+      if (!generation) throw new WorklogError("GENERATION_NOT_FOUND", "指定的日报生成记录不存在", { generationId: request.generationId });
+      const batch = generation.batches.find((item) => item.batch_id === request.batchId);
+      if (!batch) throw new WorklogError("BATCH_NOT_FOUND", "指定的日报生成批次不存在", { batchId: request.batchId });
+      if (["completed", "excluded"].includes(batch.status)) {
+        throw new WorklogError("BATCH_ALREADY_RESOLVED", "指定批次已经完成或排除", { batchId: batch.batch_id, status: batch.status });
+      }
+      if (batch.validation_failures.length >= 2 && request.workItems) {
+        throw new WorklogError("GENERATION_REPAIR_LIMIT", "结构化输出已达到最多两次自动修复上限", {
+          generationId: generation.generation_id,
+          batchId: batch.batch_id,
+          repairAttempts: batch.validation_failures.length
+        });
+      }
+      const snapshots = await readJson(path.join(libraryPath, "snapshots.json"), []);
+      const sources = await readJson(path.join(libraryPath, "sources.json"), []);
+
+      if (request.failure) {
+        requireString(request.failure.code, "failure.code");
+        requireString(request.failure.message, "failure.message");
+        batch.status = "failed";
+        batch.retry_count += 1;
+        batch.last_failure = {
+          code: request.failure.code,
+          message: request.failure.message,
+          recorded_at: now().toISOString()
+        };
+        generation.retry_count += 1;
+        generation.status = "incomplete";
+        generation.updated_at = now().toISOString();
+        const result = {
+          generationId: generation.generation_id,
+          batchId: batch.batch_id,
+          status: generation.status,
+          retryBatch: publicBatch(batch, snapshots, sources),
+          workItems: generation.work_items.map(publicWorkItem),
+          excludedInputs: generation.excluded_inputs,
+          duplicate: false
+        };
+        operations.push({
+          operation_id: request.operationId,
+          type: "save_daily_batch",
+          input_fingerprint: fingerprint,
+          result,
+          completed_at: now().toISOString()
+        });
+        await atomicWriteJson(generationsPath, generations);
+        await atomicWriteJson(operationsPath, operations);
+        return result;
+      }
+
+      if (request.exclude) {
+        if (request.exclude.userConfirmed !== true) {
+          throw new WorklogError("USER_CONFIRMATION_REQUIRED", "排除失败输入必须由用户明确确认");
+        }
+        requireString(request.exclude.reason, "exclude.reason");
+        batch.status = "excluded";
+        generation.excluded_inputs.push({
+          batch_id: batch.batch_id,
+          snapshot_ids: batch.snapshot_ids,
+          reason: request.exclude.reason,
+          user_confirmed: true,
+          excluded_at: now().toISOString()
+        });
+      } else {
+        const candidate = structuredClone(generation);
+        const candidateBatch = candidate.batches.find((item) => item.batch_id === request.batchId);
+        try {
+          for (const requestedItem of request.workItems) {
+            requireGeneratedString(requestedItem.mergeKey, "workItems[].mergeKey");
+            const unsupportedFields = Object.keys(requestedItem).filter((field) => !WORK_ITEM_SECTIONS.has(field) && !["mergeKey", "correctsWorkItemId"].includes(field));
+            if (unsupportedFields.length > 0) {
+              throw new WorklogError("INVALID_GENERATION_OUTPUT", "工作事项包含不受支持的栏目", { unsupportedFields });
+            }
+            let workItem = candidate.work_items.find((item) => item.merge_key === requestedItem.mergeKey);
+            if (!workItem) {
+              workItem = { work_item_id: randomUUID(), merge_key: requestedItem.mergeKey, sections: {} };
+              candidate.work_items.push(workItem);
+            }
+            if (requestedItem.correctsWorkItemId !== undefined) {
+              requireGeneratedString(requestedItem.correctsWorkItemId, "workItems[].correctsWorkItemId");
+              const correctedItem = candidate.work_items.find((item) => item.work_item_id === requestedItem.correctsWorkItemId);
+              if (!correctedItem || correctedItem.work_item_id === workItem.work_item_id) {
+                throw new WorklogError("INVALID_GENERATION_OUTPUT", "修正事项必须关联当前生成中的另一个既有工作事项");
+              }
+              workItem.corrects_work_item_id = correctedItem.work_item_id;
+            }
+            for (const [section, statements] of Object.entries(requestedItem)) {
+              if (["mergeKey", "correctsWorkItemId"].includes(section) || statements === undefined || !Array.isArray(statements) || statements.length === 0) continue;
+              workItem.sections[section] ??= [];
+              for (const statement of statements) {
+                workItem.sections[section].push(validateAndStoreStatement(statement, section, candidate));
+              }
+            }
+          }
+          if (candidate.work_items.some((workItem) => !Array.isArray(workItem.sections.content) || workItem.sections.content.length === 0)) {
+            throw new WorklogError("INVALID_GENERATION_OUTPUT", "每个工作事项合并后的工作内容必须是非空数组");
+          }
+          if (request.conflicts !== undefined && !Array.isArray(request.conflicts)) {
+            throw new WorklogError("INVALID_GENERATION_OUTPUT", "conflicts 必须是数组");
+          }
+          for (const conflict of request.conflicts ?? []) {
+            requireGeneratedString(conflict.description, "conflicts[].description");
+            candidate.conflicts.push({
+              conflict_id: randomUUID(),
+              description: conflict.description,
+              resolved: conflict.resolved === true
+            });
+          }
+        } catch (error) {
+          if (!(error instanceof WorklogError) || error.code !== "INVALID_GENERATION_OUTPUT") throw error;
+          const repairAttempt = batch.validation_failures.length + 1;
+          batch.validation_failures.push({ message: error.message, recorded_at: now().toISOString() });
+          generation.validation_results.push({
+            stage: "extract_batch",
+            batch_id: batch.batch_id,
+            valid: false,
+            message: error.message,
+            repair_attempt: repairAttempt,
+            checked_at: now().toISOString()
+          });
+          generation.updated_at = now().toISOString();
+          await atomicWriteJson(generationsPath, generations);
+          throw new WorklogError(error.code, error.message, {
+            ...error.details,
+            generationId: generation.generation_id,
+            batchId: batch.batch_id,
+            repairAttempt,
+            retryAllowed: repairAttempt < 2
+          });
+        }
+        candidateBatch.status = "completed";
+        candidate.validation_results.push({
+          stage: "extract_batch",
+          batch_id: candidateBatch.batch_id,
+          valid: true,
+          checked_at: now().toISOString()
+        });
+        generations[generationIndex] = candidate;
+      }
+      const savedGeneration = generations[generationIndex];
+      savedGeneration.status = savedGeneration.batches.every((item) => ["completed", "excluded"].includes(item.status)) ? "ready" : "extracting";
+      savedGeneration.updated_at = now().toISOString();
+      const nextBatch = savedGeneration.batches.find((item) => ["pending", "failed"].includes(item.status));
+      const result = {
+        generationId: savedGeneration.generation_id,
+        batchId: request.batchId,
+        status: savedGeneration.status,
+        workItems: savedGeneration.work_items.map(publicWorkItem),
+        excludedInputs: savedGeneration.excluded_inputs,
+        ...(nextBatch ? { nextBatch: publicBatch(nextBatch, snapshots, sources) } : {}),
+        duplicate: false
+      };
+      operations.push({
+        operation_id: request.operationId,
+        type: "save_daily_batch",
+        input_fingerprint: fingerprint,
+        result,
+        completed_at: now().toISOString()
+      });
+      await atomicWriteJson(generationsPath, generations);
+      await atomicWriteJson(operationsPath, operations);
+      return result;
+    });
+  }
+
+  async function finalizeDaily(request = {}) {
+    for (const field of ["workspacePath", "operationId", "generationId"]) requireString(request[field], field);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const fingerprint = operationFingerprint("finalize_daily", workspaceId, request);
+
+    return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
+      const operationsPath = path.join(libraryPath, "operations.json");
+      const generationsPath = path.join(libraryPath, "daily-generations.json");
+      const draftsPath = path.join(libraryPath, "daily-drafts.json");
+      const operations = await readJson(operationsPath, []);
+      const prior = operations.find((operation) => operation.operation_id === request.operationId && operation.type === "finalize_daily");
+      const duplicate = duplicateResult(prior, fingerprint, request.operationId);
+      if (duplicate) return duplicate;
+      const generations = await readJson(generationsPath, []);
+      const generation = generations.find((item) => item.generation_id === request.generationId);
+      if (!generation) throw new WorklogError("GENERATION_NOT_FOUND", "指定的日报生成记录不存在", { generationId: request.generationId });
+      if (generation.status !== "ready") {
+        throw new WorklogError("GENERATION_INCOMPLETE", "所有必需批次完成前不能生成日报成稿", { status: generation.status });
+      }
+      const statements = generation.work_items.flatMap((item) => Object.values(item.sections).flat());
+      const statementIds = new Set(statements.map((statement) => statement.statement_id));
+      const unresolvedConflicts = generation.conflicts.filter((conflict) => !conflict.resolved);
+      const referencedStatementIds = new Set();
+      const priorFinalizeFailures = generation.validation_results.filter((result) => result.stage === "finalize" && !result.valid).length;
+      if (priorFinalizeFailures >= 2) {
+        throw new WorklogError("GENERATION_REPAIR_LIMIT", "日报成稿已达到最多两次自动修复上限", {
+          generationId: generation.generation_id,
+          repairAttempts: priorFinalizeFailures
+        });
+      }
+      try {
+        if (!request.draft || !Array.isArray(request.draft.sections) || request.draft.sections.length === 0) {
+          throw new WorklogError("INVALID_GENERATION_OUTPUT", "draft.sections 必须是非空数组");
+        }
+        for (const section of request.draft.sections) {
+          requireGeneratedString(section.heading, "draft.sections[].heading");
+          if (!Array.isArray(section.entries) || section.entries.length === 0) {
+            throw new WorklogError("INVALID_GENERATION_OUTPUT", "日报成稿栏目不能是空栏目");
+          }
+          for (const entry of section.entries) {
+            requireGeneratedString(entry.text, "draft.sections[].entries[].text");
+            if (!Array.isArray(entry.evidenceStatementIds) || entry.evidenceStatementIds.length === 0 || entry.evidenceStatementIds.some((id) => !statementIds.has(id))) {
+              throw new WorklogError("INVALID_GENERATION_OUTPUT", "日报成稿的每条陈述必须关联有效的明细依据");
+            }
+            for (const statementId of entry.evidenceStatementIds) referencedStatementIds.add(statementId);
+          }
+        }
+      } catch (error) {
+        if (!(error instanceof WorklogError) || error.code !== "INVALID_GENERATION_OUTPUT") throw error;
+        const repairAttempt = priorFinalizeFailures + 1;
+        generation.validation_results.push({
+          stage: "finalize",
+          valid: false,
+          message: error.message,
+          repair_attempt: repairAttempt,
+          checked_at: now().toISOString()
+        });
+        generation.updated_at = now().toISOString();
+        await atomicWriteJson(generationsPath, generations);
+        throw new WorklogError(error.code, error.message, {
+          ...error.details,
+          generationId: generation.generation_id,
+          repairAttempt,
+          retryAllowed: repairAttempt < 2
+        });
+      }
+      const unconfirmedInferences = statements.filter((statement) => (
+        referencedStatementIds.has(statement.statement_id)
+        && statement.kind === "inference"
+        && !statement.user_confirmed
+      ));
+      if (unresolvedConflicts.length > 0 || unconfirmedInferences.length > 0) {
+        throw new WorklogError("GENERATION_BLOCKED", "未解决冲突或成稿引用的未确认推断存在时不能生成日报成稿", {
+          unresolvedConflictCount: unresolvedConflicts.length,
+          unconfirmedInferenceCount: unconfirmedInferences.length
+        });
+      }
+      const drafts = await readJson(draftsPath, []);
+      const version = drafts.filter((draft) => draft.log_date === generation.log_date).reduce((maximum, draft) => Math.max(maximum, draft.version), 0) + 1;
+      const markdown = renderDailyMarkdown(generation.log_date, request.draft);
+      const relativePath = path.join("reports", "daily", generation.log_date, `v${version}.md`);
+      const markdownPath = path.join(libraryPath, relativePath);
+      await atomicCreateText(markdownPath, markdown);
+      const createdAt = now().toISOString();
+      const draft = {
+        daily_draft_id: randomUUID(),
+        log_date: generation.log_date,
+        version,
+        status: "draft",
+        markdown_path: relativePath,
+        content_hash: createHash("sha256").update(markdown).digest("hex"),
+        generation_id: generation.generation_id,
+        evidence_statement_ids: request.draft.sections.flatMap((section) => section.entries.flatMap((entry) => entry.evidenceStatementIds)),
+        created_at: createdAt
+      };
+      drafts.push(draft);
+      const storedWorkItems = await readJson(path.join(libraryPath, "work-items.json"), []);
+      storedWorkItems.push(...generation.work_items.map((item) => ({ ...item, log_date: generation.log_date, generation_id: generation.generation_id })));
+      generation.status = "completed";
+      generation.output_version = version;
+      generation.output_checksum = draft.content_hash;
+      generation.completed_at = createdAt;
+      generation.validation_results.push({ stage: "finalize", valid: true, checked_at: createdAt });
+      const result = {
+        generationId: generation.generation_id,
+        dailyDraftId: draft.daily_draft_id,
+        logDate: draft.log_date,
+        version,
+        status: draft.status,
+        markdownPath,
+        checksum: draft.content_hash,
+        duplicate: false
+      };
+      operations.push({
+        operation_id: request.operationId,
+        type: "finalize_daily",
+        input_fingerprint: fingerprint,
+        result,
+        completed_at: createdAt
+      });
+      await atomicWriteJson(path.join(libraryPath, "work-items.json"), storedWorkItems);
+      await atomicWriteJson(draftsPath, drafts);
+      await atomicWriteJson(generationsPath, generations);
+      await atomicWriteJson(operationsPath, operations);
+      return result;
+    });
+  }
+
+  return { initializeWorkspace, includeSession, prepareDaily, saveDailyBatch, finalizeDaily, locateWorkspace };
 }
 
 export { WorklogError } from "./errors.js";

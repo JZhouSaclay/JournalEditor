@@ -5,6 +5,58 @@ import { createWorklogService, WorklogError } from "./service.js";
 
 const service = createWorklogService();
 
+const statementSchema = {
+  type: "object",
+  properties: {
+    kind: { type: "string", enum: ["fact", "inference"] },
+    text: { type: "string", minLength: 1 },
+    snapshotIds: { type: "array", minItems: 1, items: { type: "string" } },
+    basis: { type: "string", minLength: 1 },
+    confidence: { type: "string", enum: ["low", "medium", "high"] },
+    userConfirmed: { type: "boolean" }
+  },
+  required: ["kind", "text"],
+  additionalProperties: false
+};
+
+const statementListSchema = {
+  type: "array",
+  items: statementSchema
+};
+
+const draftSchema = {
+  type: "object",
+  properties: {
+    sections: {
+      type: "array",
+      minItems: 1,
+      items: {
+        type: "object",
+        properties: {
+          heading: { type: "string", minLength: 1 },
+          entries: {
+            type: "array",
+            minItems: 1,
+            items: {
+              type: "object",
+              properties: {
+                text: { type: "string", minLength: 1 },
+                evidenceStatementIds: { type: "array", minItems: 1, items: { type: "string" } }
+              },
+              required: ["text", "evidenceStatementIds"],
+              additionalProperties: false
+            }
+          }
+        },
+        required: ["heading", "entries"],
+        additionalProperties: false
+      }
+    }
+  },
+  required: ["sections"],
+  additionalProperties: false
+};
+
 const tools = [
   {
     name: "worklog_initialize",
@@ -45,6 +97,106 @@ const tools = [
       required: ["workspacePath", "operationId", "logDate", "timezone", "sourceSession", "content"],
       additionalProperties: false
     }
+  },
+  {
+    name: "worklog_daily_prepare",
+    description: "读取指定日志日的纳入快照，并返回下一个待提取的日报生成批次。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        operationId: { type: "string" },
+        logDate: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+        strategyVersion: { type: "string" },
+        modelId: { type: "string", default: "unknown" },
+        maxSnapshotsPerBatch: { type: "integer", minimum: 1, default: 8 }
+      },
+      required: ["workspacePath", "operationId", "logDate", "strategyVersion"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "worklog_daily_save_batch",
+    description: "校验并保存一个日报生成批次提取出的结构化工作事项。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        operationId: { type: "string" },
+        generationId: { type: "string" },
+        batchId: { type: "string" },
+        workItems: {
+          type: "array",
+          minItems: 1,
+          items: {
+            type: "object",
+            properties: {
+              mergeKey: { type: "string", minLength: 1 },
+              correctsWorkItemId: { type: "string", minLength: 1 },
+              content: statementListSchema,
+              results: statementListSchema,
+              thoughts: statementListSchema,
+              risks: statementListSchema,
+              nextSteps: statementListSchema
+            },
+            required: ["mergeKey"],
+            additionalProperties: false
+          }
+        },
+        conflicts: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              description: { type: "string", minLength: 1 },
+              resolved: { type: "boolean" }
+            },
+            required: ["description", "resolved"],
+            additionalProperties: false
+          }
+        },
+        failure: {
+          type: "object",
+          properties: {
+            code: { type: "string", minLength: 1 },
+            message: { type: "string", minLength: 1 }
+          },
+          required: ["code", "message"],
+          additionalProperties: false
+        },
+        exclude: {
+          type: "object",
+          properties: {
+            userConfirmed: { const: true },
+            reason: { type: "string", minLength: 1 }
+          },
+          required: ["userConfirmed", "reason"],
+          additionalProperties: false
+        }
+      },
+      required: ["workspacePath", "operationId", "generationId", "batchId"],
+      oneOf: [
+        { required: ["workItems"] },
+        { required: ["failure"] },
+        { required: ["exclude"] }
+      ],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "worklog_daily_finalize",
+    description: "在生成门禁通过后保存一个新的不可变日报 Markdown 草稿版本。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        operationId: { type: "string" },
+        generationId: { type: "string" },
+        draft: draftSchema
+      },
+      required: ["workspacePath", "operationId", "generationId", "draft"],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -59,6 +211,9 @@ function errorResponse(id, code, message, data) {
 async function callTool(name, args) {
   if (name === "worklog_initialize") return service.initializeWorkspace(args);
   if (name === "worklog_include") return service.includeSession(args);
+  if (name === "worklog_daily_prepare") return service.prepareDaily(args);
+  if (name === "worklog_daily_save_batch") return service.saveDailyBatch(args);
+  if (name === "worklog_daily_finalize") return service.finalizeDaily(args);
   throw new WorklogError("TOOL_NOT_FOUND", `未知工具：${name}`);
 }
 

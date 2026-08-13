@@ -1,7 +1,7 @@
 {
   "name": "codex-worklog",
   "version": "0.1.0",
-  "description": "Capture the current Codex session into a local work log.",
+  "description": "Capture current Codex work and generate auditable daily Markdown reports.",
   "author": {
     "name": "JZhouSaclay"
   },
@@ -13,13 +13,14 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Codex Worklog",
-    "shortDescription": "Capture current work into a local log.",
-    "longDescription": "Capture explicit work facts from the current Codex session and persist them to a private local work log through MCP.",
+    "shortDescription": "Capture work and generate daily reports.",
+    "longDescription": "Capture explicit work facts from the current Codex session, generate structured daily detail, and persist versioned Markdown drafts to a private local work log through MCP.",
     "developerName": "JZhouSaclay",
     "category": "Productivity",
     "capabilities": ["Write", "Local data"],
     "defaultPrompt": [
       "Use $worklog-add to capture this current work.",
+      "Use $worklog-daily to generate today's daily report.",
       "把当前工作纳入今日日报"
     ]
   }
