@@ -1,0 +1,16 @@
+{
+  "name": "codex-worklog",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "worklog": "./src/cli.js",
+    "worklog-mcp": "./src/mcp.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
