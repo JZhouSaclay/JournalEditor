@@ -30,8 +30,9 @@
 node /absolute/path/to/JournalEditor/src/mcp.js
 ```
 
-服务提供十七个工具：
+服务提供十九个工具：
 
+- `worklog_open_report_panel`：读取日报、周报、版本和归档快照；宿主支持 MCP Apps 时打开审核面板。
 - `worklog_initialize`：初始化或定位工作区日志库。
 - `worklog_include`：以结构化请求保存源会话纳入快照。
 - `worklog_daily_prepare`：按纳入快照准备下一个日报生成批次。
@@ -46,6 +47,7 @@ node /absolute/path/to/JournalEditor/src/mcp.js
 - `worklog_weekly_list_versions`：读取周报版本并列出所有待提交周报。
 - `worklog_weekly_edit`：从任意周报版本创建新的待提交草稿。
 - `worklog_weekly_submit`：仅在用户明确触发后提交并锁定周报。
+- `worklog_weekly_handle_external`：把外部修改的周报导入为新草稿或另存副本。
 - `worklog_snapshots_clean`：清理已到期快照，或在知情确认后提前清理指定快照。
 - `worklog_library_diagnose`：检查格式、归属和一致性，并报告安全只读状态。
 - `worklog_library_export`：默认仅导出不含来源正文和报告正文的安全元数据。
@@ -115,7 +117,14 @@ node src/cli.js weekly-finalize --input draft.json
 node src/cli.js weekly-list-versions --input history.json
 node src/cli.js weekly-edit --input edit.json
 node src/cli.js weekly-submit --input submit.json
+node src/cli.js weekly-handle-external --input external.json
 ```
+
+## 可选报告面板
+
+支持 MCP Apps 的宿主可以调用 `worklog_open_report_panel` 显示三栏审核面板。面板从工具结果读取真实日志库状态，提供日报/周报导航、日期归档、版本抽屉、编辑、确认或提交、外部 Markdown 修改处理，以及 Classic / Modern 显示风格。`style=classic|modern` 会恢复显示风格，切换时保留当前报告类型、归档展开、版本选择和未保存正文。
+
+面板是渐进增强。宿主不支持 UI 时，其余 MCP 工具、三个技能入口、本地命令和 Markdown 文件仍可完成完整工作流；报告数据和版本状态只由日志库维护，不依赖面板状态。
 
 快照生命周期和日志库恢复命令也复用 MCP 契约：
 

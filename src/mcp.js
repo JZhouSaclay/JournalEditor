@@ -1,9 +1,14 @@
 #!/usr/bin/env node
 import readline from "node:readline";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { createWorklogService, WorklogError } from "./service.js";
 
 const service = createWorklogService();
+const PANEL_URI = "ui://worklog/report-panel.html";
+const PANEL_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../prototype/report-editing-experience.html");
 
 const statementSchema = {
   type: "object",
@@ -91,6 +96,28 @@ const weeklyDraftSchema = {
 };
 
 const tools = [
+  {
+    name: "worklog_open_report_panel",
+    title: "打开工作日志报告面板",
+    description: "读取指定日志日及其自然周的报告状态，并在宿主支持 MCP Apps 时打开审核面板。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        logDate: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" }
+      },
+      required: ["workspacePath", "logDate"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    _meta: {
+      ui: { resourceUri: PANEL_URI },
+      "openai/outputTemplate": PANEL_URI,
+      "openai/widgetAccessible": true,
+      "openai/toolInvocation/invoking": "正在读取工作日志…",
+      "openai/toolInvocation/invoked": "工作日志面板已就绪"
+    }
+  },
   {
     name: "worklog_initialize",
     description: "初始化当前工作区的日志库，或定位已经配置的日志库。",
@@ -376,6 +403,21 @@ const tools = [
     }
   },
   {
+    name: "worklog_weekly_handle_external",
+    description: "把外部修改的周报 Markdown 导入为新草稿，或另存为不受管的副本。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        operationId: { type: "string" },
+        weeklyReportId: { type: "string" },
+        action: { type: "string", enum: ["import", "save_copy"] }
+      },
+      required: ["workspacePath", "operationId", "weeklyReportId", "action"],
+      additionalProperties: false
+    }
+  },
+  {
     name: "worklog_snapshots_clean",
     description: "执行到期快照清理，或在用户明确确认后提前清理指定快照。",
     inputSchema: {
@@ -425,6 +467,7 @@ function errorResponse(id, code, message, data) {
 }
 
 async function callTool(name, args) {
+  if (name === "worklog_open_report_panel") return service.getReportPanel(args);
   if (name === "worklog_initialize") return service.initializeWorkspace(args);
   if (name === "worklog_include") return service.includeSession(args);
   if (name === "worklog_daily_prepare") return service.prepareDaily(args);
@@ -439,6 +482,7 @@ async function callTool(name, args) {
   if (name === "worklog_weekly_list_versions") return service.listWeeklyVersions(args);
   if (name === "worklog_weekly_edit") return service.editWeekly(args);
   if (name === "worklog_weekly_submit") return service.submitWeekly(args);
+  if (name === "worklog_weekly_handle_external") return service.handleExternalWeekly(args);
   if (name === "worklog_snapshots_clean") return service.cleanSnapshots(args);
   if (name === "worklog_library_diagnose") return service.diagnoseLibrary(args);
   if (name === "worklog_library_export") return service.exportLibrary(args);
@@ -450,13 +494,36 @@ async function handle(message) {
   if (message.method === "initialize") {
     response(message.id, {
       protocolVersion: message.params?.protocolVersion ?? "2025-03-26",
-      capabilities: { tools: { listChanged: false } },
+      capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
       serverInfo: { name: "codex-worklog", version: "0.1.0" }
     });
     return;
   }
   if (message.method === "tools/list") {
     response(message.id, { tools });
+    return;
+  }
+  if (message.method === "resources/list") {
+    response(message.id, { resources: [{ uri: PANEL_URI, name: "工作日志报告面板", mimeType: "text/html;profile=mcp-app" }] });
+    return;
+  }
+  if (message.method === "resources/read") {
+    if (message.params?.uri !== PANEL_URI) {
+      errorResponse(message.id, -32002, `Resource not found: ${message.params?.uri}`);
+      return;
+    }
+    response(message.id, {
+      contents: [{
+        uri: PANEL_URI,
+        mimeType: "text/html;profile=mcp-app",
+        text: await readFile(PANEL_PATH, "utf8"),
+        _meta: {
+          ui: { prefersBorder: false },
+          "openai/widgetDescription": "用于审核、编辑、确认日报和提交周报的本地工作日志面板。",
+          "openai/widgetPrefersBorder": false
+        }
+      }]
+    });
     return;
   }
   if (message.method === "tools/call") {

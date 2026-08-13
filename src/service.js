@@ -1405,6 +1405,37 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
     return { weekStart, weekEnd, versions, pendingReports };
   }
 
+  async function getReportPanel(request = {}) {
+    requireString(request.workspacePath, "workspacePath");
+    requireLogDate(request.logDate);
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath);
+    const [daily, weekly, storedWorkItems, dailyDrafts, weeklyReports] = await Promise.all([
+      listDailyVersions({ workspacePath: request.workspacePath, logDate: request.logDate }),
+      listWeeklyVersions({ workspacePath: request.workspacePath, weekContainingDate: request.logDate }),
+      readJson(path.join(libraryPath, "work-items.json"), []),
+      readJson(path.join(libraryPath, "daily-drafts.json"), []),
+      readJson(path.join(libraryPath, "weekly-reports.json"), [])
+    ]);
+    const workItems = storedWorkItems
+      .filter((item) => item.log_date === request.logDate)
+      .map(publicWorkItem);
+    const archive = [...new Set(dailyDrafts.map((draft) => draft.log_date))]
+      .sort((left, right) => right.localeCompare(left));
+
+    return {
+      workspaceId,
+      workspaceName: path.basename(path.resolve(request.workspacePath)),
+      workspacePath: path.resolve(request.workspacePath),
+      logDate: request.logDate,
+      weekStart: weekly.weekStart,
+      weekEnd: weekly.weekEnd,
+      daily: { ...daily, workItems },
+      weekly,
+      archive,
+      pendingWeeklyCount: weeklyReports.filter((report) => report.status === "draft").length
+    };
+  }
+
   async function editWeekly(request = {}) {
     for (const field of ["workspacePath", "operationId", "weeklyReportId", "markdown"]) requireString(request[field], field);
     const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath, { write: true });
@@ -1446,6 +1477,63 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
       reports.push(report);
       const result = { ...publicWeeklyReport(report, libraryPath, request.markdown, false), duplicate: false };
       operations.push({ operation_id: request.operationId, type: "edit_weekly", input_fingerprint: fingerprint, result, completed_at: createdAt });
+      await atomicWriteJson(reportsPath, reports);
+      await atomicWriteJson(operationsPath, operations);
+      return result;
+    });
+  }
+
+  async function handleExternalWeekly(request = {}) {
+    for (const field of ["workspacePath", "operationId", "weeklyReportId", "action"]) requireString(request[field], field);
+    if (!["import", "save_copy"].includes(request.action)) {
+      throw new WorklogError("INVALID_REQUEST", "action 必须是 import 或 save_copy", { field: "action" });
+    }
+    const { workspaceId, libraryPath } = await locateWorkspace(request.workspacePath, { write: true });
+    return withLibraryLock(libraryPath, lockTimeoutMs, async () => {
+      const operationsPath = path.join(libraryPath, "operations.json");
+      const reportsPath = path.join(libraryPath, "weekly-reports.json");
+      const operations = await readJson(operationsPath, []);
+      const reports = await readJson(reportsPath, []);
+      const source = reports.find((report) => report.weekly_report_id === request.weeklyReportId);
+      if (!source) throw new WorklogError("WEEKLY_REPORT_NOT_FOUND", "指定的周报版本不存在", { weeklyReportId: request.weeklyReportId });
+      const sourcePath = path.join(libraryPath, source.markdown_path);
+      const externalContent = await readFile(sourcePath, "utf8");
+      const actualHash = hashText(externalContent);
+      const fingerprint = operationFingerprint("handle_external_weekly", workspaceId, request, { externalContentHash: actualHash });
+      const prior = operations.find((operation) => operation.operation_id === request.operationId && operation.type === "handle_external_weekly");
+      const duplicate = duplicateResult(prior, fingerprint, request.operationId);
+      if (duplicate) return duplicate;
+      if (actualHash === source.content_hash) {
+        throw new WorklogError("NO_EXTERNAL_MODIFICATION", "周报 Markdown 内容没有发生外部变化", { weeklyReportId: source.weekly_report_id });
+      }
+      let result;
+      if (request.action === "import") {
+        const version = reports.filter((report) => report.week_start === source.week_start)
+          .reduce((maximum, report) => Math.max(maximum, report.version), 0) + 1;
+        const relativePath = path.join("reports", "weekly", source.week_start, `v${version}.md`);
+        const markdownPath = path.join(libraryPath, relativePath);
+        await atomicCreateText(markdownPath, externalContent);
+        const imported = {
+          ...source,
+          weekly_report_id: randomUUID(),
+          version,
+          status: "draft",
+          markdown_path: relativePath,
+          content_hash: actualHash,
+          based_on_weekly_report_id: source.weekly_report_id,
+          origin: "external_import",
+          created_at: now().toISOString()
+        };
+        delete imported.submitted_at;
+        reports.push(imported);
+        result = { ...publicWeeklyReport(imported, libraryPath, externalContent, false), action: request.action, duplicate: false };
+      } else {
+        const relativePath = path.join("reports", "weekly", source.week_start, "external-copies", `${source.weekly_report_id}-${randomUUID()}.md`);
+        const copyPath = path.join(libraryPath, relativePath);
+        await atomicCreateText(copyPath, externalContent);
+        result = { action: request.action, weeklyReportId: source.weekly_report_id, copyPath, checksum: actualHash, duplicate: false };
+      }
+      operations.push({ operation_id: request.operationId, type: "handle_external_weekly", input_fingerprint: fingerprint, result, completed_at: now().toISOString() });
       await atomicWriteJson(reportsPath, reports);
       await atomicWriteJson(operationsPath, operations);
       return result;
@@ -1641,7 +1729,9 @@ export function createWorklogService({ lockTimeoutMs = 1000, now = () => new Dat
     prepareWeekly,
     finalizeWeekly,
     listWeeklyVersions,
+    getReportPanel,
     editWeekly,
+    handleExternalWeekly,
     submitWeekly,
     cleanSnapshots,
     diagnoseLibrary,

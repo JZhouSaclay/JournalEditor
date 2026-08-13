@@ -53,6 +53,8 @@ async function main() {
     result = await service.editWeekly(await readInput(option(args, "--input")));
   } else if (command === "weekly-submit") {
     result = await service.submitWeekly(await readInput(option(args, "--input")));
+  } else if (command === "weekly-handle-external") {
+    result = await service.handleExternalWeekly(await readInput(option(args, "--input")));
   } else if (command === "snapshots-clean") {
     result = await service.cleanSnapshots(await readInput(option(args, "--input")));
   } else if (command === "library-diagnose") {
@@ -62,7 +64,7 @@ async function main() {
   } else {
     throw new WorklogError(
       "INVALID_COMMAND",
-      "用法：worklog initialize [--workspace PATH] [--library PATH] | worklog <include|daily-prepare|daily-save-batch|daily-finalize|daily-list-versions|daily-edit|daily-confirm|daily-handle-external|weekly-prepare|weekly-finalize|weekly-list-versions|weekly-edit|weekly-submit|snapshots-clean|library-diagnose|library-export> --input <FILE|->"
+      "用法：worklog initialize [--workspace PATH] [--library PATH] | worklog <include|daily-prepare|daily-save-batch|daily-finalize|daily-list-versions|daily-edit|daily-confirm|daily-handle-external|weekly-prepare|weekly-finalize|weekly-list-versions|weekly-edit|weekly-submit|weekly-handle-external|snapshots-clean|library-diagnose|library-export> --input <FILE|->"
     );
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);

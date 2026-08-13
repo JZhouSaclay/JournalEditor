@@ -82,6 +82,7 @@ test("exposes initialization and inclusion as MCP tools", async () => {
 
   assert.equal(responses[0].result.serverInfo.name, "codex-worklog");
   assert.deepEqual(responses[1].result.tools.map((tool) => tool.name), [
+    "worklog_open_report_panel",
     "worklog_initialize",
     "worklog_include",
     "worklog_daily_prepare",
@@ -96,12 +97,45 @@ test("exposes initialization and inclusion as MCP tools", async () => {
     "worklog_weekly_list_versions",
     "worklog_weekly_edit",
     "worklog_weekly_submit",
+    "worklog_weekly_handle_external",
     "worklog_snapshots_clean",
     "worklog_library_diagnose",
     "worklog_library_export"
   ]);
   assert.equal(responses[2].result.structuredContent.created, true);
   assert.equal(responses[3].result.structuredContent.duplicate, false);
+});
+
+test("publishes the optional report panel as an MCP Apps resource", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-panel-"));
+  const service = createWorklogService();
+  await service.initializeWorkspace({ workspacePath });
+  const draft = await createDailyDraft(service, workspacePath, 901, "面板读取真实日报。 ");
+
+  const responses = await callMcp([
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } },
+    { jsonrpc: "2.0", id: 2, method: "resources/list", params: {} },
+    { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: "ui://worklog/report-panel.html" } },
+    { jsonrpc: "2.0", id: 4, method: "tools/list", params: {} },
+    { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "worklog_open_report_panel", arguments: { workspacePath, logDate: "2026-08-13" } } }
+  ]);
+
+  assert.equal(responses[0].result.capabilities.resources.listChanged, false);
+  assert.equal(responses[1].result.resources[0].uri, "ui://worklog/report-panel.html");
+  const resource = responses[2].result.contents[0];
+  assert.equal(resource.mimeType, "text/html;profile=mcp-app");
+  assert.match(resource.text, /ui\/notifications\/tool-result/);
+  assert.match(resource.text, /worklog_daily_edit/);
+  assert.match(resource.text, /worklog_weekly_handle_external/);
+  assert.equal(resource._meta.ui.prefersBorder, false);
+  const panelTool = responses[3].result.tools.find((tool) => tool.name === "worklog_open_report_panel");
+  assert.equal(panelTool._meta.ui.resourceUri, "ui://worklog/report-panel.html");
+  assert.equal(panelTool.annotations.readOnlyHint, true);
+  const panel = responses[4].result.structuredContent;
+  assert.equal(panel.daily.versions[0].dailyDraftId, draft.dailyDraftId);
+  assert.equal(panel.daily.versions[0].content, "# 2026-08-13 日报\n\n## 今日完成\n\n- 面板读取真实日报。 \n");
+  assert.deepEqual(panel.archive, ["2026-08-13"]);
+  assert.equal(panel.pendingWeeklyCount, 0);
 });
 
 test("publishes success, failure, and explicit exclusion in the daily batch MCP contract", async () => {
@@ -1353,6 +1387,48 @@ test("generates, explicitly submits, and revises immutable weekly reports", asyn
   const history = await service.listWeeklyVersions({ workspacePath, weekContainingDate: "2026-08-13" });
   assert.deepEqual(history.versions.map((report) => [report.version, report.status]), [[2, "draft"], [1, "submitted"]]);
   assert.deepEqual(history.pendingReports.map((report) => report.weeklyReportId), [revision.weeklyReportId]);
+});
+
+test("imports or saves externally modified weekly Markdown without overwriting versions", async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), "worklog-weekly-external-"));
+  const service = createWorklogService();
+  await service.initializeWorkspace({ workspacePath });
+  const daily = await createConfirmedDaily(service, workspacePath, 250, "2026-08-13", "验证周报外部修改处理。");
+  const prepared = await service.prepareWeekly({
+    workspacePath,
+    operationId: "weekly-external-prepare",
+    weekContainingDate: "2026-08-13",
+    timezone: "Asia/Shanghai",
+    strategyVersion: "weekly-v1",
+    skippedLogDates: ["2026-08-10", "2026-08-11", "2026-08-12", "2026-08-14", "2026-08-15", "2026-08-16"]
+  });
+  const draft = await service.finalizeWeekly({
+    workspacePath,
+    operationId: "weekly-external-finalize",
+    generationId: prepared.generationId,
+    draft: weeklyDraft([daily.dailyDraftId]),
+    conflicts: []
+  });
+  const external = `${draft.content}\n外部补充。\n`;
+  await writeFile(draft.markdownPath, external, "utf8");
+
+  const saved = await service.handleExternalWeekly({
+    workspacePath,
+    operationId: "weekly-external-copy",
+    weeklyReportId: draft.weeklyReportId,
+    action: "save_copy"
+  });
+  assert.equal(await readFile(saved.copyPath, "utf8"), external);
+  const imported = await service.handleExternalWeekly({
+    workspacePath,
+    operationId: "weekly-external-import",
+    weeklyReportId: draft.weeklyReportId,
+    action: "import"
+  });
+  assert.equal(imported.version, 2);
+  assert.equal(imported.status, "draft");
+  assert.equal(imported.basedOnWeeklyReportId, draft.weeklyReportId);
+  assert.equal(imported.content, external);
 });
 
 test("exposes the weekly workflow through MCP, CLI, and the plugin skill", async () => {
