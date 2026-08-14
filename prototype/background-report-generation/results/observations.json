@@ -1,0 +1,19 @@
+{
+  "recorded_at": "2026-08-14T04:35:09.406Z",
+  "environment": {
+    "codex_version": "codex-cli 0.146.0-alpha.3.1",
+    "authentication": "existing Codex CLI authentication; no credential or API key was supplied by the prototype",
+    "permissions": "read-only sandbox with approval policy never",
+    "persistence": "ephemeral threads"
+  },
+  "probes": [
+    { "interface": "codex exec --ephemeral --json", "case": "daily structured generation", "outcome": "passed", "schema_valid": true },
+    { "interface": "codex exec --ephemeral --json", "case": "weekly structured generation", "outcome": "passed", "schema_valid": true },
+    { "interface": "codex exec --ephemeral --json", "case": "cancellation", "outcome": "passed", "mechanism": "terminate child process" },
+    { "interface": "codex exec --ephemeral --json", "case": "failure signaling", "outcome": "passed", "signal": "non-zero exit plus JSONL error/turn.failed" },
+    { "interface": "codex app-server --stdio", "case": "daily structured generation", "outcome": "passed", "schema_valid": true },
+    { "interface": "codex app-server --stdio", "case": "weekly structured generation", "outcome": "passed", "schema_valid": true },
+    { "interface": "codex app-server --stdio", "case": "cancellation", "outcome": "passed", "mechanism": "turn/interrupt with interrupted terminal state" },
+    { "interface": "codex app-server --stdio", "case": "failure signaling", "outcome": "passed", "signal": "error notifications plus failed terminal state" }
+  ]
+}

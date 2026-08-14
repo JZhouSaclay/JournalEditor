@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "date": { "type": "string" },
+    "work_items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "work": { "type": "string" },
+          "result": { "type": "string" }
+        },
+        "required": ["work", "result"],
+        "additionalProperties": false
+      }
+    },
+    "draft": { "type": "string" }
+  },
+  "required": ["date", "work_items", "draft"],
+  "additionalProperties": false
+}

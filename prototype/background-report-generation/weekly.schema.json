@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "week": { "type": "string" },
+    "completed": { "type": "array", "items": { "type": "string" } },
+    "progress": { "type": "array", "items": { "type": "string" } },
+    "risks": { "type": "array", "items": { "type": "string" } },
+    "next_week": { "type": "array", "items": { "type": "string" } },
+    "reflection": { "type": "array", "items": { "type": "string" } }
+  },
+  "required": ["week", "completed", "progress", "risks", "next_week", "reflection"],
+  "additionalProperties": false
+}
