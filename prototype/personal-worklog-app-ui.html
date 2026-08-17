@@ -3,460 +3,401 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <title>Codex Worklog macOS App UI Prototype</title>
-  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+  <title>PROTOTYPE - 未来工作日志</title>
   <style>
-    /* Three variants of the personal Worklog app, switchable via ?variant= in one throwaway page. */
     :root {
+      color-scheme: dark;
       --desk: #0e1420;
       --desk-2: #172131;
-      --ink: #172333;
-      --muted: #667789;
-      --line: #aebdcb;
-      --soft: #e0e7ef;
       --paper: #eef2f6;
-      --green: #167456;
-      --green-soft: #e5f2ec;
-      --blue: #306db5;
-      --blue-soft: #e8f0fa;
-      --amber: #a35f12;
-      --amber-soft: #fff1dc;
-      --red: #b34035;
-      --red-soft: #fbe9e7;
-      --shadow: 0 18px 55px rgba(31, 42, 51, .14);
-      font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --paper-2: #e0e7ef;
+      --ink: #172333;
+      --dim: #667789;
+      --rule: #aebdcb;
+      --signal: #3b82f6;
+      --warn: #c58b37;
+      --shadow: 0 24px 72px rgba(4,16,34,.42);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
     * { box-sizing: border-box; }
-    html, body { margin: 0; min-height: 100%; background: var(--desk); color: var(--ink); }
-    body { font-size: 13px; }
-    button, input, select, textarea { font: inherit; }
+    html, body { margin: 0; min-height: 100%; background: var(--desk); }
+    body { color: var(--ink); font-size: 14px; }
+    button, textarea { font: inherit; }
     button { cursor: pointer; }
-    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid rgba(48,109,181,.28); outline-offset: 2px; }
+    button:focus-visible, textarea:focus-visible { outline: 3px solid rgba(59,130,246,.34); outline-offset: 2px; }
     h1, h2, h3, p { margin-top: 0; }
     h1, h2, h3 { letter-spacing: 0; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .muted { color: var(--muted); }
     .tiny { font-size: 11px; }
-    .icon { width: 16px; height: 16px; stroke-width: 1.8; flex: 0 0 auto; }
-    .icon-sm { width: 14px; height: 14px; }
-    .app { min-height: 100vh; padding-bottom: 82px; }
-    .mac-titlebar { height: 38px; padding: 0 14px; display: grid; grid-template-columns: 92px 1fr 92px; align-items: center; border-bottom: 1px solid #33445a; background: rgba(14,20,32,.94); color: #bdc9d7; backdrop-filter: blur(24px); position: sticky; top: 0; z-index: 40; }
-    .traffic { display: flex; gap: 8px; }
-    .traffic i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; box-shadow: 20px 0 #febc2e, 40px 0 #28c840; }
-    .window-title { text-align: center; color: #d9e2eb; font-size: 12px; font-weight: 650; }
-    .sync { justify-self: end; display: flex; align-items: center; gap: 6px; color: var(--green); font-size: 11px; }
-    .btn { min-height: 34px; padding: 7px 11px; border: 1px solid #c7cdd2; border-radius: 6px; background: #fff; color: var(--ink); display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-weight: 650; white-space: nowrap; }
-    .btn:hover { background: #f6f7f7; }
-    .btn.primary { color: #fff; background: var(--green); border-color: var(--green); }
-    .btn.primary:hover { background: #0f6549; }
-    .btn.danger { color: var(--red); }
-    .icon-btn { width: 34px; height: 34px; padding: 0; border: 1px solid #c7cdd2; border-radius: 6px; background: #fff; display: inline-grid; place-items: center; color: var(--ink); }
-    .badge { display: inline-flex; align-items: center; gap: 6px; min-height: 23px; padding: 3px 7px; border-radius: 999px; background: var(--soft); color: #4f5962; font-size: 10px; font-weight: 700; }
-    .badge.green { background: var(--green-soft); color: var(--green); }
-    .badge.amber { background: var(--amber-soft); color: var(--amber); }
-    .badge.blue { background: var(--blue-soft); color: var(--blue); }
-    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-    .segmented { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 3px; border-radius: 7px; background: #e9edef; }
-    .segmented button { min-height: 28px; padding: 5px 10px; border: 0; border-radius: 5px; color: #5b646c; background: transparent; white-space: nowrap; }
-    .segmented button.active { color: var(--ink); background: white; box-shadow: 0 1px 5px rgba(0,0,0,.12); font-weight: 700; }
-    .workspace-chip { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: #52606a; font-size: 11px; }
-    .workspace-chip::before { content: ""; width: 7px; height: 7px; border-radius: 2px; background: var(--chip, #7795b4); }
-    .workspace-chip.plugin { --chip: #d5833f; }
-    .workspace-chip.editor { --chip: #567daf; }
-    .workspace-chip.notes { --chip: #7f8d5e; }
-    .filter-menu { position: relative; }
-    .filter-pop { display: none; position: absolute; right: 0; top: 42px; z-index: 55; width: 260px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; box-shadow: var(--shadow); }
-    .filter-pop.open { display: block; }
-    .filter-pop label { display: flex; align-items: center; gap: 9px; padding: 8px 4px; }
-    .filter-pop small { display: block; margin: 8px 4px 2px; color: var(--muted); }
-    .report-copy { max-width: 720px; margin: 0 auto; font: 15px/1.75 ui-serif, Georgia, "Songti SC", serif; }
-    .report-copy h2 { margin: 25px 0 8px; padding-bottom: 7px; border-bottom: 1px solid var(--line); font: 700 13px/1.4 ui-sans-serif, system-ui, sans-serif; }
-    .report-copy p { margin-bottom: 12px; }
-    .work-item { padding: 13px 0; border-bottom: 1px solid var(--line); }
-    .work-item:last-child { border-bottom: 0; }
-    .work-item h3 { margin-bottom: 6px; font-size: 13px; }
-    .work-item p { margin-bottom: 7px; line-height: 1.55; color: #46515a; }
-    .provenance { display: flex; flex-wrap: wrap; gap: 8px 13px; }
-    .progress { height: 6px; border-radius: 3px; background: #dfe5e8; overflow: hidden; }
-    .progress > span { display: block; height: 100%; width: 68%; background: var(--green); animation: breathe 1.5s ease-in-out infinite alternate; }
-    @keyframes breathe { to { opacity: .55; } }
-
-    /* A: the Issue 7 tri-pane workbench, extended with a compact calendar in the management rail. */
-    .a-stage { min-height: calc(100vh - 38px - 82px); padding: 24px 28px; background-color: var(--desk); background-image: linear-gradient(#1b2a3d 1px, transparent 1px), linear-gradient(90deg, #1b2a3d 1px, transparent 1px); background-size: 56px 56px; }
-    .a-shell { width: min(100%, 1500px); height: calc(100vh - 38px - 82px - 48px); min-height: 640px; margin: 0 auto; display: grid; grid-template-columns: 224px minmax(380px, .95fr) minmax(430px, 1.05fr); background: var(--paper); border: 1px solid #7890a8; border-radius: 8px; box-shadow: 0 24px 72px rgba(4,16,34,.42); overflow: hidden; }
-    .a-sidebar { min-width: 0; padding: 18px 12px; border-right: 1px solid #a0b1c2; background: #e0e7ef; display: flex; flex-direction: column; }
-    .brand { height: 38px; padding: 0 8px 16px; display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 800; }
-    .brand-mark { width: 25px; height: 25px; border-radius: 4px; display: grid; place-items: center; background: #2563eb; color: white; }
-    .side-group { margin-top: 13px; }
-    .side-label { padding: 0 8px 6px; color: #8a9299; font-size: 10px; font-weight: 750; text-transform: uppercase; }
-    .side-nav { width: 100%; min-height: 32px; padding: 6px 8px; border: 0; border-radius: 5px; background: transparent; display: flex; align-items: center; gap: 8px; color: #4c555d; text-align: left; }
-    .side-nav:hover, .side-nav.active { background: #edf4ff; color: var(--ink); }
-    .side-nav.active { font-weight: 750; }
-    .side-nav em { margin-left: auto; font-style: normal; font-size: 10px; color: #7b858d; }
-    .a-sidebar-foot { margin-top: auto; padding: 12px 8px 0; border-top: 1px solid var(--line); color: #6c757d; line-height: 1.5; }
-    .a-evidence, .a-document { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-    .a-evidence { border-right: 1px solid #a0b1c2; background: #e6ecf2; }
-    .pane-head { min-height: 78px; padding: 16px 18px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-    .pane-head h1 { margin: 3px 0 0; font-size: 20px; }
-    .pane-scroll { min-height: 0; flex: 1; padding: 18px; overflow: auto; }
-    .source-summary { padding: 11px 12px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 6px; background: rgba(255,255,255,.55); }
-    .source-summary strong { display: block; margin-bottom: 6px; }
-    .a-doc-head { min-height: 78px; padding: 13px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-    .a-document .pane-scroll { padding: 28px 34px 90px; }
-    .doc-foot { min-height: 60px; padding: 10px 18px; border-top: 1px solid var(--line); background: rgba(255,255,255,.94); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-    .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .sidebar-calendar { padding: 9px 7px 8px; border: 1px solid #b4c1cd; border-radius: 6px; background: rgba(255,255,255,.38); }
-    .sidebar-calendar-head { margin-bottom: 7px; display: flex; align-items: center; justify-content: space-between; gap: 5px; }
-    .sidebar-calendar-head strong { font-size: 11px; }
-    .sidebar-calendar-head button { width: 24px; height: 24px; padding: 0; border: 0; background: transparent; display: grid; place-items: center; color: #596d80; }
-    .sidebar-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
-    .sidebar-calendar-grid span { width: 100%; aspect-ratio: 1; display: grid; place-items: center; border-radius: 3px; color: #617283; font: 9px ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .sidebar-calendar-grid .weekday { aspect-ratio: auto; padding-bottom: 3px; color: #8b99a6; font-size: 8px; font-weight: 800; }
-    .sidebar-calendar-grid .has { background: #bed6ef; color: #245b96; font-weight: 800; }
-    .sidebar-calendar-grid .selected { background: #2563eb; color: white; box-shadow: 0 3px 8px rgba(37,99,235,.26); }
-    .sidebar-calendar-legend { margin-top: 7px; display: flex; justify-content: space-between; color: #718292; font-size: 8px; }
-    .sidebar-style { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; border: 1px solid #9fb0c1; border-radius: 6px; background: rgba(255,255,255,.28); }
-    .sidebar-style button { min-height: 27px; padding: 4px; border: 0; border-radius: 4px; background: transparent; color: #536779; font-size: 10px; font-weight: 750; }
-    .sidebar-style button.active { background: #2563eb; color: white; box-shadow: 0 2px 7px rgba(37,99,235,.22); }
-    .week-track { margin-bottom: 16px; }
-    .week-track-days { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
-    .week-day { display: grid; gap: 6px; text-align: center; }
-    .week-day span:first-child { color: #60758b; font: 800 9px ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .week-segment { height: 6px; border-radius: 2px; background: #cbd5df; }
+    .dim { color: var(--dim); }
+    .icon { width: 16px; height: 16px; flex: 0 0 auto; }
+    .btn { min-height: 36px; padding: 7px 11px; border: 1px solid #8fa3b8; border-radius: 5px; background: rgba(255,255,255,.3); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-weight: 700; }
+    .btn:hover { background: rgba(18,22,20,.08); }
+    .btn.primary { background: #2563eb; border-color: #2563eb; color: white; }
+    .btn.primary:hover { background: #26302c; }
+    .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .eyebrow { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; font-weight: 800; text-transform: uppercase; }
+    .status { display: inline-flex; align-items: center; gap: 7px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; font-weight: 800; }
+    .status::before { content: ""; width: 7px; height: 7px; background: var(--warn); }
+    .status.confirmed::before { background: var(--signal); box-shadow: 0 0 12px var(--signal); }
+    .screen-head { height: 48px; padding: 0 18px; display: flex; align-items: center; justify-content: space-between; gap: 18px; color: #bdc9d7; background: var(--desk); border-bottom: 1px solid #33445a; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; }
+    .screen-brand { display: flex; align-items: center; gap: 9px; color: white; font-weight: 800; }
+    .brand-mark { width: 22px; height: 22px; display: grid; place-items: center; background: var(--signal); color: var(--desk); }
+    .live { display: inline-flex; align-items: center; gap: 8px; }
+    .live::before { content: ""; width: 6px; height: 6px; background: var(--signal); box-shadow: 0 0 12px var(--signal); }
+    .screen { min-height: calc(100vh - 48px); padding: 28px 34px; background-color: var(--desk); background-image: linear-gradient(#1b2a3d 1px, transparent 1px), linear-gradient(90deg, #1b2a3d 1px, transparent 1px); background-size: 56px 56px; }
+    .paper { background: var(--paper); border: 1px solid #7890a8; box-shadow: var(--shadow); }
+    .mast { min-height: 42px; padding: 10px 14px; border-bottom: 1px solid var(--ink); display: flex; justify-content: space-between; align-items: center; gap: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9px; font-weight: 800; }
+    .week-track { margin: 0 2px 18px; }
+    .week-track-days { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 7px; }
+    .week-day { min-width: 0; display: grid; gap: 8px; text-align: center; }
+    .week-name { color: #60758b; font: 800 9px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .week-segment { height: 7px; border-radius: 2px; background: #cbd5df; box-shadow: inset 0 1px 1px rgba(41,67,94,.08); }
     .week-day.recorded .week-segment { background: #8eb7e7; }
-    .week-day.current .week-segment { background: #2563eb; box-shadow: 0 3px 8px rgba(37,99,235,.24); }
-    .a-shell.modern { border-radius: 10px; }
-    .a-shell.modern .a-sidebar { border-right: 0; box-shadow: 10px 0 28px rgba(27,52,82,.06); z-index: 2; }
-    .a-shell.modern .a-evidence { border-right: 0; background: #e7edf3; box-shadow: 12px 0 30px rgba(25,51,80,.08); z-index: 1; }
-    .a-shell.modern .a-document { background: #eef2f6; }
-    .a-shell.modern .work-item { margin-bottom: 8px; padding: 12px 14px; border: 0; border-radius: 6px; background: rgba(255,255,255,.42); }
-    .a-shell.modern .doc-foot { margin: 0 16px 14px; min-height: 54px; border: 1px solid rgba(255,255,255,.76); border-radius: 14px; background: rgba(255,255,255,.36); box-shadow: 0 12px 30px rgba(28,54,83,.14); backdrop-filter: blur(14px); }
+    .week-day.current .week-name { color: #2563eb; }
+    .week-day.current .week-segment { background: #2563eb; box-shadow: 0 3px 9px rgba(37,99,235,.24); }
+    .week-day.future .week-name { color: #91a0af; }
+    .section-title { padding-bottom: 8px; margin-bottom: 13px; border-bottom: 1px solid var(--rule); display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+    .section-title h2 { margin: 0; font-size: 17px; }
+    .section { margin-bottom: 16px; }
+    .section h2 { margin: 0 0 16px; font-size: 22px; line-height: 1.2; }
+    .section .eyebrow { display: block; }
+    .entry-title { font-family: ui-serif, Georgia, "Songti SC", serif; }
+    .work-list { display: grid; gap: 10px; }
+    .work-item { padding: 11px 0 11px 12px; border-top: 1px solid var(--rule); border-left: 3px solid #1f6757; }
+    .work-item { border-left-color: #3978c8; }
+    .work-item.inference { border-left-color: #b07b32; }
+    .work-item h3 { margin-bottom: 6px; font-size: 13px; }
+    .work-item p { margin-bottom: 5px; line-height: 1.55; font-size: 12px; }
+    .source { color: #286bb8; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9px; }
+    .markdown { font-family: ui-serif, Georgia, "Songti SC", serif; font-size: 14px; line-height: 1.8; }
+    .markdown h1 { display: none; }
+    .markdown h2 { margin: 19px 0 7px; padding-bottom: 5px; border-bottom: 1px solid var(--rule); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+    .markdown p { margin-bottom: 7px; }
+    textarea { width: 100%; min-height: 420px; resize: vertical; border: 0; border-radius: 0; padding: 0; background: transparent; color: var(--ink); font-family: ui-serif, Georgia, "Songti SC", serif; font-size: 14px; line-height: 1.8; }
+    .notice { position: fixed; right: 18px; top: 62px; z-index: 60; max-width: min(360px, calc(100vw - 36px)); padding: 12px 14px; background: var(--signal); color: var(--ink); box-shadow: var(--shadow); font-weight: 700; transform: translateY(-10px); opacity: 0; pointer-events: none; transition: .18s ease; }
+    .notice.show { transform: translateY(0); opacity: 1; }
+    .modal-backdrop { position: fixed; inset: 0; z-index: 90; display: none; place-items: center; padding: 20px; background: rgba(0,0,0,.58); }
+    .modal-backdrop.open { display: grid; }
+    .modal { width: min(500px, 100%); padding: 22px; background: var(--paper); border: 1px solid var(--ink); box-shadow: var(--shadow); }
+    .modal h2 { font-size: 19px; }
+    .modal-note { padding: 10px; border-left: 3px solid var(--warn); background: #e6e1d5; line-height: 1.5; font-size: 12px; }
+    .modal-actions { margin-top: 18px; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+    .drawer-backdrop { position: fixed; inset: 0; z-index: 95; display: none; background: rgba(8,18,34,.42); }
+    .drawer-backdrop.open { display: block; }
+    .version-drawer { position: absolute; top: 0; right: 0; width: min(390px, 92vw); height: 100%; padding: 24px; background: #eef3f8; color: var(--ink); border-left: 1px solid #8fa3b8; box-shadow: -18px 0 50px rgba(4,16,34,.28); display: grid; grid-template-rows: auto 1fr auto; }
+    .drawer-head { padding-bottom: 16px; border-bottom: 1px solid #a0b1c2; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+    .drawer-head h2 { margin: 4px 0 0; font-size: 22px; }
+    .drawer-close { width: 34px; height: 34px; border: 1px solid #8fa3b8; border-radius: 5px; background: transparent; color: var(--ink); }
+    .drawer-list { min-height: 0; overflow: auto; padding: 16px 0; display: grid; align-content: start; gap: 8px; }
+    .drawer-version { padding: 12px; border: 1px solid #afbdca; border-radius: 6px; background: white; text-align: left; }
+    .drawer-version.current { border-color: #3b82f6; background: #e8f0ff; }
+    .drawer-version strong { display: block; margin-bottom: 4px; }
+    .drawer-foot { padding-top: 14px; border-top: 1px solid #a0b1c2; color: var(--muted); font-size: 11px; }
 
-    /* B: calendar command centre. Period health drives the UI; document opens in the main stage. */
-    .b-shell { min-height: calc(100vh - 38px - 82px); background: #eef1f2; }
-    .b-top { min-height: 68px; padding: 12px 24px; border-bottom: 1px solid #cbd2d6; background: #fff; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 20px; }
-    .b-top .brand { padding: 0; }
-    .b-top .actions { justify-self: end; }
-    .period-switch { display: flex; align-items: center; gap: 8px; }
-    .b-grid { width: min(1440px, calc(100% - 40px)); margin: 20px auto 0; display: grid; grid-template-columns: 280px minmax(460px, 1fr) 300px; gap: 14px; }
-    .surface { border: 1px solid #d3d8dc; border-radius: 8px; background: #fff; box-shadow: 0 6px 20px rgba(33,44,52,.05); }
-    .calendar { padding: 18px; align-self: start; }
-    .calendar-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
-    .calendar-head h2 { margin: 0; font-size: 15px; }
-    .calendar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
-    .calendar-grid span { aspect-ratio: 1; display: grid; place-items: center; border-radius: 5px; color: #717a82; font-size: 11px; }
-    .calendar-grid .weekday { aspect-ratio: auto; color: #9aa1a7; font-size: 9px; font-weight: 700; }
-    .calendar-grid .has { background: var(--green-soft); color: var(--green); font-weight: 700; }
-    .calendar-grid .selected { background: var(--green); color: #fff; }
-    .health { margin-top: 18px; padding-top: 15px; border-top: 1px solid var(--line); }
-    .health-row { padding: 9px 0; display: flex; justify-content: space-between; gap: 12px; }
-    .health-row + .health-row { border-top: 1px solid #edf0f1; }
-    .b-stage { min-height: 620px; display: flex; flex-direction: column; }
-    .b-stage-head { min-height: 88px; padding: 17px 22px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-    .b-stage-head h1 { margin: 4px 0 0; font: 700 25px/1.1 ui-serif, Georgia, serif; }
-    .b-stage-body { flex: 1; padding: 30px 42px 90px; }
-    .b-stage-foot { min-height: 60px; padding: 10px 16px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-    .activity { padding: 17px; align-self: start; }
-    .activity h2 { font-size: 14px; }
-    .activity-item { position: relative; padding: 0 0 18px 25px; }
-    .activity-item::before { content: ""; position: absolute; left: 5px; top: 5px; width: 8px; height: 8px; border-radius: 50%; background: #9ba5ac; }
-    .activity-item::after { content: ""; position: absolute; left: 8px; top: 16px; bottom: 3px; border-left: 1px solid #ccd3d7; }
-    .activity-item:last-child::after { display: none; }
-    .activity-item.current::before { background: var(--green); box-shadow: 0 0 0 4px var(--green-soft); }
-    .activity-item strong { display: block; margin-bottom: 4px; font-size: 12px; }
+    /* A: open folio */
+    .folio { min-height: calc(100vh - 138px); display: grid; grid-template-columns: minmax(350px, .88fr) minmax(470px, 1.12fr); }
+    .folio-page { min-width: 0; display: flex; flex-direction: column; }
+    .folio-left { border-right: 2px solid #66706b; background: var(--paper-2); }
+    .folio-body { flex: 1; min-height: 0; padding: 16px 18px; overflow: auto; }
+    .folio-title { display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: end; margin-bottom: 15px; }
+    .folio-title h1 { margin: 0; font-size: 42px; line-height: .9; }
+    .folio-title h1 span { display: block; }
+    .folio-date { text-align: right; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .folio-date strong { display: block; font-size: 25px; }
+    .folio-footer { min-height: 55px; padding: 9px 16px; border-top: 1px solid var(--ink); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .version-strip { display: flex; align-items: center; gap: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9px; }
+    .version-strip span { padding-left: 7px; border-left: 2px solid var(--rule); }
+    .version-strip .current { border-color: #20846e; color: #176856; }
 
-    /* C: report inbox. The app prioritises what needs human attention, then opens a focused review overlay. */
-    .c-shell { min-height: calc(100vh - 38px - 82px); background: #f7f7f4; }
-    .c-top { height: 62px; padding: 0 26px; border-bottom: 1px solid #d9d9d4; background: #fff; display: flex; align-items: center; gap: 26px; }
-    .c-top .brand { padding: 0; margin-right: 8px; }
-    .c-tabs { height: 100%; display: flex; align-items: stretch; gap: 22px; }
-    .c-tab { padding: 0 2px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #69716f; }
-    .c-tab.active { color: var(--ink); border-bottom-color: var(--ink); font-weight: 750; }
-    .c-top .actions { margin-left: auto; }
-    .inbox-wrap { width: min(1120px, calc(100% - 48px)); margin: 34px auto 0; }
-    .inbox-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: 22px; }
-    .inbox-head h1 { margin-bottom: 5px; font: 750 30px/1.1 ui-serif, Georgia, serif; }
-    .queue { border-top: 1px solid #cfd2ce; }
-    .queue-row { min-height: 94px; padding: 15px 10px; border-bottom: 1px solid #d9dcd8; display: grid; grid-template-columns: 126px minmax(270px, 1fr) minmax(230px, .75fr) 160px; align-items: center; gap: 20px; }
-    .queue-row:hover { background: #fff; }
-    .queue-date strong { display: block; font: 700 18px ui-serif, Georgia, serif; }
-    .queue-main h2 { margin-bottom: 5px; font-size: 14px; }
-    .queue-sources { display: flex; flex-wrap: wrap; gap: 7px 13px; }
-    .queue-status { display: grid; gap: 7px; }
-    .queue-action { justify-self: end; }
-    .focus-overlay { display: none; position: fixed; inset: 38px 0 0; z-index: 32; background: rgba(247,247,244,.98); }
-    .focus-overlay.open { display: grid; grid-template-columns: minmax(0, 1fr) 340px; }
-    .focus-main { min-width: 0; display: grid; grid-template-rows: 64px 1fr 66px; }
-    .focus-head, .focus-foot { padding: 0 24px; border-bottom: 1px solid var(--line); background: #fff; display: flex; align-items: center; justify-content: space-between; gap: 14px; }
-    .focus-foot { border-top: 1px solid var(--line); border-bottom: 0; }
-    .focus-copy { min-height: 0; padding: 42px 48px 100px; overflow: auto; }
-    .focus-aside { min-width: 0; padding: 22px; border-left: 1px solid var(--line); background: #eef1ef; overflow: auto; }
-    .aside-section { padding: 16px 0; border-top: 1px solid #ccd2ce; }
-    .aside-section:first-child { padding-top: 0; border-top: 0; }
-    .aside-section h3 { font-size: 12px; }
-    .version-row { width: 100%; padding: 10px; margin-top: 7px; border: 1px solid #ccd2ce; border-radius: 6px; background: #fff; text-align: left; }
-    .version-row.current { border-color: var(--green); background: var(--green-soft); }
+    /* B: horizontal console */
+    .console { min-height: calc(100vh - 138px); display: grid; grid-template-columns: 92px minmax(360px, .85fr) minmax(470px, 1.15fr); }
+    .console-rail { padding: 14px 11px; background: var(--ink); color: white; display: flex; flex-direction: column; }
+    .console-index strong { display: block; font-size: 30px; }
+    .console-index span { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8px; color: #aeb8b3; }
+    .console-pulse { margin: 16px 0; padding: 12px 4px; border: 1px solid #46504b; color: var(--signal); text-align: center; font-size: 20px; }
+    .console-vertical { margin-top: auto; writing-mode: vertical-rl; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8px; color: #8f9a95; }
+    .console-panel { min-width: 0; display: flex; flex-direction: column; background: var(--paper); border-right: 1px solid var(--ink); }
+    .console-panel:last-child { border-right: 0; }
+    .console-head { min-height: 82px; padding: 13px 16px; border-bottom: 1px solid var(--ink); display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; }
+    .console-head h1 { margin: 3px 0 0; font-size: 28px; }
+    .console-scroll { flex: 1; min-height: 0; overflow: auto; padding: 15px 17px; }
+    .console-actions { min-height: 56px; padding: 9px 14px; border-top: 1px solid var(--ink); display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 
-    /* Cross-variant states. */
-    .state-stage { min-height: calc(100vh - 38px - 82px); display: grid; place-items: center; padding: 40px 20px; background: #f5f6f6; }
-    .state-panel { width: min(720px, 100%); text-align: center; }
-    .state-icon { width: 54px; height: 54px; margin: 0 auto 20px; border: 1px solid #bdc5ca; border-radius: 8px; background: #fff; display: grid; place-items: center; color: var(--green); }
-    .state-panel h1 { margin-bottom: 8px; font-size: 24px; }
-    .state-panel > p { max-width: 520px; margin: 0 auto 22px; color: var(--muted); line-height: 1.6; }
-    .generation-card { width: min(540px, 100%); margin: 22px auto 0; padding: 18px; border: 1px solid var(--line); border-radius: 8px; background: #fff; text-align: left; }
-    .generation-card header { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-    .step-list { margin: 14px 0 0; padding: 0; list-style: none; }
-    .step-list li { padding: 7px 0; display: flex; align-items: center; gap: 8px; color: #59636b; }
-    .step-list li.done { color: var(--green); }
-    .step-list li.active { color: var(--ink); font-weight: 700; }
-    .onboarding { width: min(1040px, 100%); text-align: left; }
-    .onboarding h1 { font: 750 33px/1.1 ui-serif, Georgia, serif; }
-    .onboarding-grid { margin-top: 26px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-    .onboarding-step { min-height: 190px; padding: 20px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
-    .onboarding-step span { width: 28px; height: 28px; margin-bottom: 28px; border-radius: 50%; display: grid; place-items: center; background: #202b31; color: white; font-weight: 800; }
-    .onboarding-step h2 { font-size: 15px; }
-    .onboarding-step p { color: var(--muted); line-height: 1.55; }
-    .backup-list { width: min(600px, 100%); margin: 22px auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; text-align: left; overflow: hidden; }
-    .backup-row { padding: 12px 15px; display: flex; justify-content: space-between; gap: 16px; }
-    .backup-row + .backup-row { border-top: 1px solid var(--line); }
+    /* C: manuscript with evidence track */
+    .track { min-height: calc(100vh - 138px); display: grid; grid-template-columns: minmax(520px, 1.35fr) minmax(380px, .65fr); }
+    .track-main { min-width: 0; display: grid; grid-template-rows: auto 1fr auto; border-right: 1px solid var(--ink); }
+    .track-head { padding: 15px 18px 12px; border-bottom: 1px solid var(--ink); display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: end; }
+    .track-head h1 { margin: 3px 0 0; font-family: ui-serif, Georgia, "Songti SC", serif; font-size: 30px; }
+    .track-copy { min-height: 0; overflow: auto; padding: 18px 24px; }
+    .track-copy .markdown { max-width: 760px; margin: 0 auto; font-size: 16px; }
+    .track-actions { padding: 10px 18px; border-top: 1px solid var(--ink); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .track-evidence { min-width: 0; display: grid; grid-template-rows: auto auto 1fr; background: var(--paper-2); }
+    .track-metrics { display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid var(--ink); }
+    .track-metrics div { padding: 10px; border-right: 1px solid var(--ink); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .track-metrics div:last-child { border-right: 0; }
+    .track-metrics strong { display: block; font-size: 20px; }
+    .track-evidence-head { padding: 12px 15px; border-bottom: 1px solid var(--rule); display: flex; justify-content: space-between; align-items: center; }
+    .track-list { min-height: 0; overflow: auto; padding: 5px 15px 15px; }
 
-    .switcher { position: fixed; left: 50%; bottom: 18px; z-index: 100; transform: translateX(-50%); min-height: 48px; padding: 6px; border-radius: 8px; background: #1d252d; color: #fff; box-shadow: 0 14px 40px rgba(0,0,0,.28); display: flex; align-items: center; gap: 5px; }
-    .switcher button, .switcher select { height: 36px; border: 0; border-radius: 5px; background: #303b43; color: #fff; }
-    .switcher button { min-width: 36px; display: grid; place-items: center; }
-    .switcher button:hover { background: #44515a; }
-    .switch-label { min-width: 190px; padding: 0 10px; text-align: center; font-size: 12px; font-weight: 750; }
-    .switch-divider { width: 1px; height: 25px; margin: 0 4px; background: #536069; }
-    .switcher select { width: 126px; padding: 0 8px; }
-    .toast { position: fixed; right: 20px; top: 54px; z-index: 110; max-width: 360px; padding: 11px 13px; border-radius: 7px; background: #1d252d; color: white; box-shadow: var(--shadow); transform: translateY(-10px); opacity: 0; pointer-events: none; transition: .18s ease; }
-    .toast.show { transform: translateY(0); opacity: 1; }
+    /* Management rail and weekly report state */
+    .manager { min-width: 0; padding: 18px 14px; background: #17263a; color: var(--paper); display: flex; flex-direction: column; }
+    .manager.light { background: var(--paper-2); color: var(--ink); border-right: 1px solid var(--ink); }
+    .manager h2 { margin: 5px 0 18px; font-size: 17px; }
+    .manager-section { padding: 13px 0; border-top: 1px solid #3d526b; }
+    .manager.light .manager-section { border-color: var(--rule); }
+    .manager-label { margin-bottom: 6px; color: #96a19b; font: 800 9px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; }
+    .manager.light .manager-label { color: var(--muted); }
+    .manager-nav { width: 100%; padding: 8px 8px; border: 0; border-left: 2px solid transparent; background: transparent; color: #d8e3ef; display: flex; justify-content: space-between; gap: 8px; text-align: left; font-size: 12px; border-radius: 4px; }
+    .manager.light .manager-nav { color: var(--ink); }
+    .manager-nav:hover, .manager-nav.active { background: #263d5c; border-left-color: var(--signal); color: white; }
+    .manager.light .manager-nav:hover, .manager.light .manager-nav.active { background: white; color: var(--ink); }
+    .manager-count { color: #9fb3c8; font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .tree-toggle { width: 100%; padding: 5px 2px; border: 0; background: transparent; color: #c6d4e2; display: flex; align-items: center; gap: 6px; text-align: left; font: 800 10px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .tree-toggle::before { content: "⌄"; width: 12px; color: var(--signal); }
+    .tree-toggle.collapsed::before { content: "›"; }
+    .tree-children { overflow: hidden; max-height: 240px; transition: max-height .18s ease; }
+    .tree-children.collapsed { max-height: 0; }
+    .month-toggle { padding-left: 17px; color: #a9bbce; }
+    .day-list { padding-left: 12px; }
+    .log-calendar { padding: 8px; border: 1px solid #a9b8c7; border-radius: 6px; background: rgba(255,255,255,.24); }
+    .log-calendar-head { margin-bottom: 7px; display: grid; grid-template-columns: 24px 1fr 24px; align-items: center; text-align: center; }
+    .log-calendar-head button { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; }
+    .log-calendar-head button:hover { background: rgba(255,255,255,.42); }
+    .log-calendar-head strong { font: 800 10px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .log-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
+    .log-calendar-grid button, .log-calendar-grid span { width: 100%; aspect-ratio: 1; padding: 0; border: 0; border-radius: 3px; background: transparent; color: inherit; display: grid; place-items: center; font: 9px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .log-calendar-grid .weekday { aspect-ratio: auto; padding-bottom: 3px; color: #758697; font-size: 8px; font-weight: 800; }
+    .log-calendar-grid button.has-log { background: #b9d2ed; color: #245b96; font-weight: 800; }
+    .log-calendar-grid button.selected { background: #2563eb; color: white; box-shadow: 0 3px 8px rgba(37,99,235,.28); }
+    .calendar-legend { margin-top: 7px; color: #718292; display: flex; justify-content: space-between; font: 8px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .manager-foot { margin-top: auto; color: #8d9993; line-height: 1.5; }
+    .style-switch { padding: 3px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; border: 1px solid #8fa3b8; border-radius: 6px; background: rgba(255,255,255,.22); }
+    .style-switch button { min-width: 0; min-height: 30px; padding: 5px 4px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: 750 10px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .style-switch button:hover { background: rgba(255,255,255,.36); }
+    .style-switch button.active { background: #2563eb; color: white; box-shadow: 0 2px 7px rgba(37,99,235,.22); }
+    .week-list { display: grid; gap: 10px; }
+    .week-card { padding: 12px; border: 1px solid var(--rule); background: #e5e9e5; }
+    .week-card h3 { margin-bottom: 4px; }
+    .week-card p { font: 12px/1.55 ui-serif, Georgia, "Songti SC", serif; }
+    .weekly .panel-body { background: #e2e7e2; }
+    .weekly .panel:nth-child(2) { background: #e9ede9; }
+    .weekly .panel:nth-child(3) { background: #eef1ed; }
+    .workspace { width: min(100%, 1500px); height: calc(100vh - 104px); min-height: 590px; margin: 0 auto; display: grid; background: var(--paper); border: 1px solid #7890a8; border-radius: 8px; box-shadow: 0 20px 60px rgba(0,0,0,.42); overflow: hidden; }
+    .panel { min-width: 0; display: flex; flex-direction: column; background: var(--paper); border-right: 1px solid #a0b1c2; }
+    .panel:last-child { border-right: 0; }
+    .panel-head { min-height: 86px; padding: 18px 24px 16px; border-bottom: 1px solid #a0b1c2; display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; }
+    .panel-head h1 { margin: 3px 0 0; font-size: 26px; }
+    .panel-body { min-height: 0; flex: 1; overflow: auto; padding: 24px 26px 30px; }
+    .panel-foot { min-height: 64px; padding: 12px 24px; border-top: 1px solid #a0b1c2; display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+    .layout-a { grid-template-columns: 210px minmax(420px, 1fr) minmax(280px, .62fr); }
+    .layout-a .manager { background: var(--paper-2); color: var(--ink); border-right: 1px solid #a0b1c2; }
+    .layout-a .manager-section { border-color: var(--rule); }
+    .layout-a .manager-label { color: var(--muted); }
+    .layout-a .manager-nav, .layout-a .tree-toggle { color: var(--ink); }
+    .layout-a .manager-nav:hover, .layout-a .manager-nav.active { background: #edf4ff; color: var(--ink); }
+    .layout-a .manager-foot { color: var(--muted); }
+    .layout-a .manager-count { color: #657b91; }
+    .report-actions { width: 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    .report-actions .btn { width: 100%; min-width: 0; padding-inline: 7px; }
+    .layout-b { grid-template-columns: minmax(420px, 1fr) minmax(280px, .62fr) 210px; }
+    .layout-b .manager { order: 3; }
+    .layout-b .panel:nth-child(2) { order: 0; }
+    .layout-b .panel:nth-child(3) { order: 1; }
+    .layout-c { grid-template-columns: 180px minmax(430px, 1.15fr) minmax(300px, .72fr); }
+    .layout-c .manager { background: var(--paper-2); color: var(--ink); border-right: 1px solid var(--ink); }
+    .layout-c .manager-section { border-color: var(--rule); }
+    .layout-c .manager-label { color: var(--muted); }
+    .layout-c .manager-nav { color: var(--ink); }
+    .layout-c .manager-nav:hover, .layout-c .manager-nav.active { background: white; color: var(--ink); }
+    .layout-c .panel:nth-child(2) { order: 2; }
+    .layout-c .panel:nth-child(3) { order: 1; }
+    .layer-workspace { width: min(100%, 1500px); height: calc(100vh - 104px); min-height: 590px; margin: 0 auto; display: grid; grid-template-columns: 210px minmax(420px, 1fr) minmax(280px, .62fr); background: var(--paper); border: 1px solid #7890a8; border-radius: 10px; box-shadow: 0 22px 62px rgba(4,16,34,.38); overflow: hidden; }
+    .layer-workspace .manager { background: var(--paper-2); color: var(--ink); border-right: 0; box-shadow: 10px 0 28px rgba(27,52,82,.06); z-index: 1; }
+    .layer-workspace .manager-section { border-color: #aebdca; }
+    .layer-workspace .manager-label, .layer-workspace .manager-foot { color: #5f7185; }
+    .layer-workspace .manager-nav, .layer-workspace .tree-toggle { color: var(--ink); }
+    .layer-workspace .manager-nav:hover, .layer-workspace .manager-nav.active { background: #e4edf7; color: var(--ink); }
+    .layer-workspace .panel { position: relative; border-right: 0; }
+    .layer-detail { background: var(--paper); border-right: 0; box-shadow: 12px 0 30px rgba(25,51,80,.06); z-index: 2; }
+    .layer-detail .panel-head, .layer-detail .panel-foot { background: var(--paper); border: 0; }
+    .layer-report { background: var(--paper); border-right: 0; box-shadow: -14px 0 34px rgba(25,51,80,.09); z-index: 3; }
+    .layer-report .panel-head, .layer-report .panel-foot { background: var(--paper); border: 0; }
+    .layer-report .panel-body { background: var(--paper); padding: 24px 24px 112px; }
+    .layer-detail .panel-body { padding-bottom: 112px; }
+    .layer-workspace .section-title, .layer-workspace .markdown h2 { border-color: #d1dbe5; }
+    .layer-workspace .work-list { gap: 9px; }
+    .layer-workspace .work-item { padding: 12px 14px; border-top: 0; border-radius: 6px; background: rgba(255,255,255,.34); }
+    .layer-workspace .week-card { border: 0; border-radius: 6px; background: rgba(255,255,255,.42); }
+    .layer-workspace .panel-foot { position: absolute; left: 16px; right: 16px; bottom: 14px; z-index: 4; min-height: 0; padding: 0; border: 0; background: transparent; box-shadow: none; pointer-events: none; }
+    .layer-workspace .panel-foot .eyebrow, .layer-workspace .liquid-actions { pointer-events: auto; }
+    .layer-workspace .liquid-actions { --glass-x: 50%; --glass-y: 0%; position: relative; isolation: isolate; padding: 5px; gap: 2px; overflow: hidden; border: 1px solid rgba(255,255,255,.78); border-radius: 16px; background: rgba(255,255,255,.16); box-shadow: inset 0 1.5px 0 rgba(255,255,255,.96), inset 0 -1.5px 0 rgba(62,89,121,.16), inset 1px 0 0 rgba(255,255,255,.48), inset -1px 0 0 rgba(75,104,136,.1), 0 16px 34px rgba(28,54,83,.18), 0 3px 8px rgba(28,54,83,.1); backdrop-filter: blur(14px) saturate(185%) contrast(106%) brightness(1.08); -webkit-backdrop-filter: blur(14px) saturate(185%) contrast(106%) brightness(1.08); }
+    .layer-workspace .detail-actions { width: 110px; display: grid; grid-template-columns: 1fr; margin-left: auto; }
+    .layer-workspace .liquid-actions::before { content: ""; position: absolute; inset: 0; z-index: 0; background: radial-gradient(ellipse 55% 130% at var(--glass-x) var(--glass-y), rgba(255,255,255,.94) 0, rgba(217,238,255,.28) 28%, transparent 70%); opacity: .72; pointer-events: none; transition: opacity .18s ease; }
+    .layer-workspace .liquid-actions::after { content: ""; position: absolute; inset: 1px; z-index: 2; border-radius: 14px; border-top: 1px solid rgba(255,255,255,.88); border-bottom: 1px solid rgba(64,91,123,.1); box-shadow: inset 0 8px 14px rgba(255,255,255,.08), inset 0 -7px 13px rgba(79,111,145,.05); pointer-events: none; }
+    .layer-workspace .liquid-actions .btn { position: relative; z-index: 1; width: 100%; min-width: 0; min-height: 42px; padding: 7px; border-color: transparent; border-radius: 12px; background: transparent; box-shadow: none; transition: transform .18s ease, background-color .18s ease, box-shadow .18s ease; }
+    .layer-workspace .liquid-actions .btn + .btn::before { content: ""; position: absolute; left: -2px; top: 10px; bottom: 10px; width: 1px; background: rgba(83,111,141,.16); }
+    .layer-workspace .liquid-actions .btn:hover { transform: scale(1.025); background: rgba(255,255,255,.28); box-shadow: inset 0 1px 0 rgba(255,255,255,.78), inset 0 -1px 0 rgba(72,101,134,.08), 0 6px 14px rgba(39,68,101,.11); }
+    .layer-workspace .liquid-actions .btn.primary { border-color: rgba(255,255,255,.5); background: rgba(34,102,235,.76); box-shadow: inset 0 1px 0 rgba(255,255,255,.62), inset 0 -1px 0 rgba(10,55,152,.38), 0 7px 16px rgba(37,99,235,.25); backdrop-filter: blur(10px) saturate(190%); -webkit-backdrop-filter: blur(10px) saturate(190%); }
+    .layer-workspace .liquid-actions .btn.primary:hover { background: rgba(34,102,235,.84); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), inset 0 -1px 0 rgba(10,55,152,.32), 0 10px 22px rgba(37,99,235,.31); }
 
-    @media (max-width: 1050px) {
-      .a-shell { grid-template-columns: 184px minmax(300px, .8fr) minmax(370px, 1.2fr); }
-      .b-grid { width: calc(100% - 24px); grid-template-columns: 230px minmax(430px, 1fr); }
-      .activity { display: none; }
-      .queue-row { grid-template-columns: 112px minmax(260px, 1fr) 150px; }
-      .queue-sources { display: none; }
+    @media (max-width: 900px) {
+      .screen { padding: 10px 10px 22px; }
+      .folio, .console, .track { min-height: 0; grid-template-columns: 1fr; }
+      .workspace { height: auto; grid-template-columns: 1fr; }
+      .workspace .manager, .workspace .panel { min-height: 280px; border-right: 0; border-bottom: 1px solid #a0b1c2; }
+      .workspace .panel:last-child { border-bottom: 0; }
+      .workspace .panel-body { overflow: visible; }
+      .layer-workspace { height: auto; grid-template-columns: 1fr; }
+      .layer-workspace .manager, .layer-detail, .layer-report { min-height: 280px; }
+      .layer-workspace .panel-foot { left: 12px; right: 12px; bottom: 12px; }
+      .layer-workspace .detail-actions { width: 110px; }
+      .manager, .folio-left, .console-panel, .track-main { border-right: 0; border-bottom: 2px solid #66706b; }
+      .folio-body, .console-scroll, .track-copy, .track-list { overflow: visible; }
+      .console-rail { min-height: 66px; flex-direction: row; align-items: center; gap: 15px; }
+      .console-pulse { margin: 0; padding: 7px 12px; }
+      .console-vertical { margin: 0 0 0 auto; writing-mode: horizontal-tb; }
+      .track-copy .markdown { font-size: 14px; }
+      .screen-head > span:nth-child(2) { display: none; }
     }
-    @media (max-width: 760px) {
-      .mac-titlebar { grid-template-columns: 66px 1fr 66px; }
-      .a-stage { padding: 12px; }
-      .a-shell { width: 100%; height: auto; min-height: calc(100vh - 144px); display: block; }
-      .a-sidebar { display: none; }
-      .a-evidence { border-right: 0; }
-      .a-evidence .pane-scroll { max-height: 330px; }
-      .a-document .pane-scroll { padding: 24px 18px 90px; }
-      .b-top { grid-template-columns: 1fr auto; padding-inline: 14px; }
-      .b-top .period-switch { display: none; }
-      .b-grid { grid-template-columns: 1fr; }
-      .calendar { display: none; }
-      .b-stage-body { padding: 26px 20px 90px; }
-      .b-stage-foot, .focus-foot { align-items: flex-start; flex-direction: column; }
-      .b-stage-foot .actions, .focus-foot .actions { width: 100%; }
-      .b-stage-foot .btn, .focus-foot .btn { flex: 1 1 42%; }
-      .c-top { padding-inline: 14px; gap: 12px; }
-      .c-top .brand { margin: 0; font-size: 0; }
-      .c-tabs { gap: 8px; }
-      .c-tab { font-size: 11px; }
-      .c-top .filter-menu { display: none; }
-      .inbox-wrap { width: calc(100% - 28px); margin-top: 24px; }
-      .queue-row { grid-template-columns: 92px 1fr; gap: 12px; }
-      .queue-status { grid-column: 2; }
-      .queue-action { grid-column: 2; justify-self: start; }
-      .focus-overlay.open { grid-template-columns: 1fr; }
-      .focus-aside { display: none; }
-      .focus-copy { padding: 28px 18px 100px; }
-      .switch-label { min-width: 90px; padding-inline: 5px; }
-      .switcher select { width: 96px; }
-      .switch-divider { display: none; }
-      .onboarding-grid { grid-template-columns: 1fr; }
+    @media (max-width: 560px) {
+      .screen-head { padding: 0 10px; }
+      .screen-head .live { display: none; }
+      .folio-title h1 { font-size: 34px; }
+      .folio-footer, .console-actions, .track-actions { align-items: stretch; flex-direction: column; }
+      .toolbar { display: grid; grid-template-columns: 1fr; width: 100%; }
+      .toolbar .btn { width: 100%; }
+      .track-head { grid-template-columns: 1fr; }
+      .track-metrics { grid-template-columns: 1fr; }
+      .track-metrics div { border-right: 0; border-bottom: 1px solid var(--ink); }
+      .week-track-days { gap: 5px; }
+      .layer-workspace .report-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .layer-workspace .panel-foot .btn { transition: none; }
     }
   </style>
 </head>
 <body>
-  <div id="app"></div>
-  <div id="toast" class="toast" role="status"></div>
+  <!-- Two saved display styles, switchable via ?style=classic|modern. -->
+  <header class="screen-head">
+    <div class="screen-brand"><span class="brand-mark">J</span><span>WORKLOG / JOURNAL SYSTEM</span></div>
+    <span>ALL WORKSPACES · PERSONAL LIBRARY</span>
+    <span class="live">CODEX LINK ACTIVE</span>
+  </header>
+  <main id="app"></main>
+  <div id="notice" class="notice" role="status" aria-live="polite"></div>
+  <div id="modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal">
+      <div class="eyebrow">FILE HASH MISMATCH</div>
+      <h2 id="modalTitle">检测到外部 Markdown 修改</h2>
+      <p>磁盘中的 <code>daily/v003.md</code> 已变化。系统不会覆盖现有文件。</p>
+      <div class="modal-note">导入会把磁盘内容保存为新的草稿版本；另存副本不会改变当前日报。</div>
+      <div class="modal-actions"><button class="btn" data-action="dismiss-modal">取消</button><button class="btn" data-action="save-copy">另存副本</button><button class="btn primary" data-action="import-external">导入为新草稿</button></div>
+    </div>
+  </div>
+  <div id="versionDrawer" class="drawer-backdrop" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+    <aside class="version-drawer">
+      <header class="drawer-head"><div><div class="eyebrow">VERSION HISTORY</div><h2 id="drawerTitle">成稿版本</h2></div><button class="drawer-close" data-action="close-versions" aria-label="关闭版本抽屉">×</button></header>
+      <div id="drawerList" class="drawer-list"></div>
+      <footer class="drawer-foot">选择历史版本只切换查看；确认后才会成为当前成稿。</footer>
+    </aside>
+  </div>
   <script>
-    const variants = [
-      { key: 'A', name: 'Issue 7 基线 + 日历' },
-      { key: 'B', name: '周期指挥台' },
-      { key: 'C', name: '审核收件箱' }
-    ];
-    const scenarios = ['review', 'generating', 'empty', 'error', 'onboarding'];
-    const params = new URLSearchParams(location.search);
-    const state = {
-      variant: variants.some(v => v.key === params.get('variant')) ? params.get('variant') : 'A',
-      scenario: scenarios.includes(params.get('scenario')) ? params.get('scenario') : 'review',
-      style: params.get('style') === 'modern' ? 'modern' : 'classic',
-      kind: params.get('kind') === 'weekly' ? 'weekly' : 'daily',
-      focusOpen: false,
-      filterOpen: false,
-      included: new Set(['plugin', 'editor', 'notes']),
-      version: 3,
-      confirmed: false
+    const icons = {
+      edit: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>',
+      refresh: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 7h-5V2"/><path d="M20 7a9 9 0 1 0 2 7"/></svg>',
+      check: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 4 4L19 6"/></svg>',
+      external: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6"/><path d="m10 14 11-11"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>'
     };
+    const styles = ['classic', 'modern'];
+    const initialText = `# 日报 · 2026-08-13\n\n## 今日完成\n\n- 完成插件清单校验和安装缓存刷新流程，补齐异常状态提示。\n- 明确工作日志 MVP 的存储边界与生成策略。\n\n## 问题与风险\n\n- Codex 自定义面板能力仍需宿主兼容性验证，首版保留 Markdown 降级路径。\n\n## 明日计划\n\n- 启动工作日志插件骨架，实现会话纳入与本地持久化。`;
+    const weeklyText = `# 周报 · 2026-W33\n\n## 本周完成\n\n- 完成工作日志 MVP 的范围、集成边界、领域结构、存储与生成策略设计。\n- 验证日报从结构化明细到可审核成稿的版本化流程。\n\n## 关键进展\n\n- Markdown 作为可靠输出，面板作为渐进增强；日报确认版本才能进入周报。\n\n## 问题与风险\n\n- Codex 面板兼容性仍需宿主验证。\n\n## 下周计划\n\n- 实现会话纳入、本地持久化与日报生成骨架。`;
+    const state = { editing: false, confirmed: false, text: initialText, version: 3, kind: 'daily', selectedDate: 13, workspace: 'all' };
 
-    const icon = (name, extra = '') => `<i data-lucide="${name}" class="icon ${extra}" aria-hidden="true"></i>`;
-    const esc = value => String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
-
-    function titlebar() {
-      return `<header class="mac-titlebar"><div class="traffic" aria-hidden="true"><i></i></div><div class="window-title">Codex Worklog — 个人日志库</div><div class="sync"><span class="dot"></span>本地已同步</div></header>`;
+    function currentStyle() {
+      const params = new URLSearchParams(location.search);
+      const style = params.get('style')?.toLowerCase();
+      if (styles.includes(style)) return style;
+      return params.get('variant')?.toUpperCase() === 'C' ? 'modern' : 'classic';
     }
-
-    function filters() {
-      const all = state.included.size === 3;
-      return `<div class="filter-menu"><button class="btn" data-action="toggle-filter">${icon('sliders-horizontal')}工作区${all ? '：全部' : `：${state.included.size} 个`}</button><div class="filter-pop ${state.filterOpen ? 'open' : ''}"><strong>仅改变当前视图</strong><small>日报仍以所有已纳入来源为默认边界。</small>${[['plugin','Plugins'],['editor','JournalEditor'],['notes','Research Notes']].map(([key,label]) => `<label><input type="checkbox" data-workspace="${key}" ${state.included.has(key) ? 'checked' : ''}><span class="workspace-chip ${key}">${label}</span></label>`).join('')}</div></div>`;
+    function setStyle(style) { if (!styles.includes(style)) return; if (state.editing) state.text = textareaValue(); const url = new URL(location.href); url.searchParams.set('style', style); url.searchParams.delete('variant'); history.replaceState(null, '', url); render(); toast(`已切换为 ${style === 'classic' ? 'Classic' : 'Modern'} 风格`); }
+    function toast(message) { const el = document.getElementById('notice'); el.textContent = message; el.classList.add('show'); clearTimeout(toast.timer); toast.timer = setTimeout(() => el.classList.remove('show'), 2400); }
+    function preview() {
+      const escaped = state.text.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+      return escaped.split('\n').map(line => line.startsWith('# ') ? `<h1>${line.slice(2)}</h1>` : line.startsWith('## ') ? `<h2>${line.slice(3)}</h2>` : line.startsWith('- ') ? `<p>• ${line.slice(2)}</p>` : line ? `<p>${line}</p>` : '').join('');
     }
-
-    function workspaceChips() {
-      return `<div class="provenance"><span class="workspace-chip plugin">Plugins · 2 会话</span><span class="workspace-chip editor">JournalEditor · 1 会话</span><span class="workspace-chip notes">Research Notes · 1 会话</span></div>`;
+    function workItems() {
+      return `<div class="work-list"><article class="work-item"><h3>插件安装流程</h3><p><strong>工作内容</strong>　验证清单格式、缓存刷新与重装链路。</p><p><strong>结果</strong>　安装后可立即发现插件，失败时显示可操作错误。</p><span class="source">PLUGINS · FACT / 2 SOURCE SNAPSHOTS</span></article><article class="work-item"><h3>工作日志 MVP 决策</h3><p><strong>工作内容</strong>　确定存储边界、版本语义与生成纪律。</p><p><strong>结果</strong>　Markdown 为可靠输出，面板只作渐进增强。</p><span class="source">JOURNAL EDITOR + PLUGINS · FACT / 5 SOURCE SNAPSHOTS</span></article><article class="work-item inference"><h3>面板兼容性风险</h3><p><strong>问题 / 风险</strong>　自定义面板在不同 Codex 宿主中的交互能力可能不一致。</p><p><strong>依据</strong>　公开扩展契约未承诺稳定的编辑面板入口。</p><span class="source" style="color:#8a6023">RESEARCH NOTES · INFERENCE / MEDIUM CONFIDENCE</span></article></div>`;
     }
-
-    function reportCopy() {
-      return `<article class="report-copy"><h2>完成内容</h2><p>完成个人工作日志的数据模型与切换方案，明确 SQLite 作为唯一权威存储，并将多个工作区统一为来源维度。</p><p>验证后台 Codex 生成链路，确定生成过程采用临时子进程、冻结输入和独立结构校验，失败或取消不会产生可审核草稿。</p><h2>结果与思考</h2><p>日报默认覆盖当日所有已纳入工作，不按工作区拆分。只有多个来源共同促成一个具体结果时才合并，来源仍可在明细中展开查看。</p><h2>下一步</h2><p>完成 macOS 生命周期与恢复并发策略后，整理 v1 验收矩阵和实施规格。</p></article>`;
+    function actions() {
+      if (state.editing) return `<div class="toolbar"><button class="btn" data-action="cancel-edit">取消</button><button class="btn primary" data-action="save-edit">${icons.check}保存为 v00${state.version + 1}</button></div>`;
+      return `<div class="toolbar"><button class="btn" data-action="edit">${icons.edit}编辑</button><button class="btn" data-action="regenerate">${icons.refresh}重新生成</button><button class="btn primary" data-action="confirm">${icons.check}${state.confirmed ? '已确认' : '确认成稿'}</button></div>`;
     }
-
-    function evidence() {
-      return `<article class="work-item"><h3>确定个人日志库的权威模型</h3><p>稳定身份、不可变版本与来源引用统一写入一个用户级 SQLite 数据库。</p><div class="provenance"><span class="workspace-chip editor">JournalEditor</span><span class="badge">3 个来源快照</span></div></article><article class="work-item"><h3>验证后台报告生成</h3><p>确认临时 Codex 进程、JSONL 进度、取消与迟到结果隔离的边界。</p><div class="provenance"><span class="workspace-chip plugin">Plugins</span><span class="workspace-chip notes">Research Notes</span><span class="badge amber">含 1 条推断</span></div></article><article class="work-item"><h3>明确跨工作区报告合成规则</h3><p>以工作事项为先，只围绕一个具体结果合并多个来源。</p><div class="provenance"><span class="workspace-chip plugin">Plugins</span><span class="badge">2 个来源快照</span></div></article>`;
-    }
-
-    function statusBadge() {
-      return state.confirmed ? '<span class="badge green"><span class="dot"></span>当前成稿 · v003</span>' : '<span class="badge amber"><span class="dot"></span>待审核 · v003</span>';
-    }
-
-    function reportActions(kind = state.kind) {
-      const weekly = kind === 'weekly';
-      return `<div class="actions"><button class="btn" data-action="versions">${icon('history')}版本</button><button class="btn" data-action="edit">${icon('pencil')}编辑</button><button class="btn" data-action="generate">${icon('refresh-cw')}重新生成</button><button class="btn primary" data-action="confirm">${icon(weekly ? 'send' : 'check')}${state.confirmed ? (weekly ? '已提交' : '已确认') : (weekly ? '提交周报' : '确认成稿')}</button></div>`;
-    }
-
-    function sidebarCalendar() {
-      const days = ['一','二','三','四','五','六','日'];
-      const cells = [...days.map(day => `<span class="weekday">${day}</span>`), ...Array.from({length: 35}, (_, index) => {
-        const day = index - 4;
-        if (day < 1 || day > 31) return '<span></span>';
-        const className = day === 17 ? 'selected' : ([10,11,12,13,14].includes(day) ? 'has' : '');
-        return `<span class="${className}" title="${day} 日${className ? '有日志' : ''}">${day}</span>`;
-      })];
-      return `<div class="sidebar-calendar"><div class="sidebar-calendar-head"><button title="上个月">${icon('chevron-left','icon-sm')}</button><strong>2026 年 8 月</strong><button title="下个月">${icon('chevron-right','icon-sm')}</button></div><div class="sidebar-calendar-grid">${cells.join('')}</div><div class="sidebar-calendar-legend"><span>浅蓝：已有日志</span><span>17 今日</span></div></div>`;
-    }
-
+    function reportActions() { if (state.editing) return `<div class="report-actions liquid-actions"><button class="btn" data-action="versions">版本</button><button class="btn" data-action="cancel-edit">取消编辑</button><button class="btn primary" data-action="save-edit">${icons.check}保存 v00${state.version + 1}</button><button class="btn" disabled>确认成稿</button></div>`; return `<div class="report-actions liquid-actions"><button class="btn" data-action="versions">版本</button><button class="btn" data-action="edit">${icons.edit}编辑</button><button class="btn" data-action="regenerate">${icons.refresh}重新生成</button><button class="btn primary" data-action="confirm">${icons.check}${state.confirmed ? '已确认' : '确认成稿'}</button></div>`; }
+    function detailAction() { return `<div class="detail-actions liquid-actions"><button class="btn" data-action="external-change">${icons.external}检查磁盘</button></div>`; }
+    function openVersions() { document.getElementById('drawerList').innerHTML = `<button class="drawer-version current"><strong>v00${state.version} · ${state.confirmed ? '当前成稿' : '当前草稿'}</strong><span class="tiny dim">刚刚 · 当前查看</span></button><button class="drawer-version"><strong>v002 · 已取代</strong><span class="tiny dim">今天 14:32 · 人工编辑</span></button><button class="drawer-version"><strong>v001 · 初次生成</strong><span class="tiny dim">今天 13:08 · Codex 生成</span></button>`; document.getElementById('versionDrawer').classList.add('open'); }
+    function reportContent() { return state.editing ? `<textarea aria-label="报告正文">${state.text.replace(/</g,'&lt;')}</textarea>` : `<article class="markdown">${preview()}</article>`; }
+    function styleSwitch() { const style = currentStyle(); return `<div class="manager-section"><div class="manager-label">显示风格</div><div class="style-switch" role="group" aria-label="显示风格"><button class="${style === 'classic' ? 'active' : ''}" data-style="classic" aria-pressed="${style === 'classic'}">Classic</button><button class="${style === 'modern' ? 'active' : ''}" data-style="modern" aria-pressed="${style === 'modern'}">Modern</button></div></div>`; }
+    function calendar() { const weekdays = ['一','二','三','四','五','六','日']; const cells = [...weekdays.map(day => `<span class="weekday">${day}</span>`), ...Array.from({ length: 35 }, (_, index) => { const day = index - 4; if (day < 1 || day > 31) return '<span></span>'; const hasLog = [10,11,12,13,17].includes(day); return `<button class="${hasLog ? 'has-log' : ''} ${state.selectedDate === day ? 'selected' : ''}" data-date="${day}" aria-label="8 月 ${day} 日${hasLog ? '，有日志' : ''}">${day}</button>`; })]; return `<div class="log-calendar"><div class="log-calendar-head"><button data-month="previous" aria-label="上个月">‹</button><strong>2026 年 8 月</strong><button data-month="next" aria-label="下个月">›</button></div><div class="log-calendar-grid">${cells.join('')}</div><div class="calendar-legend"><span>浅蓝 已有日志</span><span>蓝色 当前</span></div></div>`; }
+    function manager(light = false) { return `<aside class="manager ${light ? 'light' : ''}"><div class="eyebrow">PERSONAL LIBRARY</div><h2>全部工作区</h2><div class="manager-section"><div class="manager-label">报告类型</div><button class="manager-nav ${state.kind === 'daily' ? 'active' : ''}" data-kind="daily">日报 <span class="manager-count">D</span></button><button class="manager-nav ${state.kind === 'weekly' ? 'active' : ''}" data-kind="weekly">周报 <span class="manager-count">W33</span></button></div><div class="manager-section"><div class="manager-label">日志日</div>${calendar()}</div><div class="manager-section"><div class="manager-label">工作区来源 · 仅筛选视图</div><button class="manager-nav ${state.workspace === 'all' ? 'active' : ''}" data-workspace="all">全部工作区 <span class="manager-count">03</span></button><button class="manager-nav ${state.workspace === 'plugins' ? 'active' : ''}" data-workspace="plugins">Plugins <span class="manager-count">02</span></button><button class="manager-nav ${state.workspace === 'journal' ? 'active' : ''}" data-workspace="journal">JournalEditor <span class="manager-count">01</span></button></div><div class="manager-section"><div class="manager-label">周报管理</div><button class="manager-nav">本周待提交 <span class="manager-count">v001</span></button></div>${styleSwitch()}<div class="manager-foot mono tiny">PERSONAL LIBRARY<br>3 WORKSPACES<br><br>默认跨工作区汇总</div></aside>`; }
+    function weeklyItems() { return `<div class="week-list"><article class="week-card"><h3>周一 · 8 月 10 日</h3><p>完成插件能力调研，确认当前会话内提炼与本地 MCP 持久化边界。</p></article><article class="week-card"><h3>周二 · 8 月 11 日</h3><p>确定源会话、日志日、日报明细、日报成稿和周报的关系与最小结构。</p></article><article class="week-card"><h3>周三至周四 · 8 月 12-13 日</h3><p>确定存储、模型政策与编辑审核体验，形成可实现的 MVP 路线。</p></article></div>`; }
+    function evidencePanel() { return `${weekTrack()}<div class="section"><h2>${state.kind === 'daily' ? '今日工作明细' : '本周汇总明细'}</h2><span class="eyebrow">${state.kind === 'daily' ? '03 ITEMS / 07 SNAPSHOTS' : '04 DAYS / 12 DAILY DRAFTS'}</span></div>${state.kind === 'daily' ? workItems() : weeklyItems()}`; }
     function weekTrack() {
-      return `<section class="week-track" aria-label="本周日志进度"><ol class="week-track-days"><li class="week-day recorded"><span>一</span><span class="week-segment"></span></li><li class="week-day recorded"><span>二</span><span class="week-segment"></span></li><li class="week-day recorded"><span>三</span><span class="week-segment"></span></li><li class="week-day recorded"><span>四</span><span class="week-segment"></span></li><li class="week-day current"><span>五</span><span class="week-segment"></span></li><li class="week-day"><span>六</span><span class="week-segment"></span></li><li class="week-day"><span>日</span><span class="week-segment"></span></li></ol></section>`;
+      const weekly = state.kind === 'weekly';
+      const days = [
+        { name: '一', state: weekly ? '已纳入周报' : '已记录', tone: 'recorded' },
+        { name: '二', state: weekly ? '已纳入周报' : '已记录', tone: 'recorded' },
+        { name: '三', state: weekly ? '已纳入周报' : '已记录', tone: 'recorded' },
+        { name: '四', state: weekly ? '日报草稿' : '今日', tone: 'current' },
+        { name: '五', state: '待记录', tone: 'future' },
+        { name: '六', state: '待记录', tone: 'future' },
+        { name: '日', state: '待记录', tone: 'future' }
+      ];
+      const cells = days.map(day => `<li class="week-day ${day.tone}" aria-label="周${day.name}，${day.state}" ${day.tone === 'current' ? 'aria-current="date"' : ''}><span class="week-name" aria-hidden="true">${day.name}</span><span class="week-segment" aria-hidden="true"></span></li>`).join('');
+      return `<section class="week-track" aria-label="本周日志进度"><ol class="week-track-days">${cells}</ol></section>`;
     }
+    function status() { return `<span class="status ${state.confirmed ? 'confirmed' : ''}">${state.confirmed ? 'CONFIRMED / 当前成稿' : 'DRAFT / 待确认'}</span>`; }
+    function versionStrip() { return `<div class="version-strip"><span class="current">v00${state.version} ${state.confirmed ? '当前成稿' : '当前草稿'}</span><span>v002 已取代</span><span>v001 初次生成</span></div>`; }
 
-    function variantA() {
-      return `<main class="a-stage"><div class="a-shell ${state.style}"><aside class="a-sidebar"><div class="brand"><span class="brand-mark">${icon('notebook-pen')}</span>个人工作日志</div><nav><button class="side-nav ${state.kind === 'daily' ? 'active' : ''}" data-kind="daily">${icon('sun')}日报 <em>待审核 1</em></button><button class="side-nav ${state.kind === 'weekly' ? 'active' : ''}" data-kind="weekly">${icon('calendar-range')}周报 <em>待提交 1</em></button></nav><div class="side-group"><div class="side-label">日志日</div>${sidebarCalendar()}</div><div class="side-group"><div class="side-label">工作区来源</div><button class="side-nav"><span class="workspace-chip plugin">Plugins</span><em>2</em></button><button class="side-nav"><span class="workspace-chip editor">JournalEditor</span><em>1</em></button><button class="side-nav"><span class="workspace-chip notes">Research Notes</span><em>1</em></button></div><div class="side-group"><div class="side-label">显示风格</div><div class="sidebar-style" role="group" aria-label="显示风格"><button class="${state.style === 'classic' ? 'active' : ''}" data-style="classic">Classic</button><button class="${state.style === 'modern' ? 'active' : ''}" data-style="modern">Modern</button></div></div><div class="a-sidebar-foot tiny"><strong>个人日志库</strong><br>全部工作区默认汇总 · Asia/Shanghai</div></aside><section class="a-evidence"><header class="pane-head"><div><span class="tiny muted">2026 年 8 月 17 日 · 周一</span><h1>${state.kind === 'daily' ? '整体工作明细' : '周报汇总明细'}</h1></div>${filters()}</header><div class="pane-scroll">${weekTrack()}<div class="source-summary"><strong>4 个源会话已纳入</strong>${workspaceChips()}</div>${evidence()}</div></section><section class="a-document"><header class="a-doc-head"><div><span class="tiny muted">${state.kind === 'daily' ? 'REPORT OUTPUT' : 'WEEKLY REPORT'}</span><h1 style="margin:3px 0 0;font-size:20px">${state.kind === 'daily' ? '日报成稿' : '周报成稿'}</h1></div><div class="actions">${statusBadge()}<button class="icon-btn" title="更多操作">${icon('ellipsis')}</button></div></header><div class="pane-scroll">${reportCopy()}</div><footer class="doc-foot"><span class="tiny muted">自动保存 · 当前查看 v003</span>${reportActions()}</footer></section></div></main>`;
-    }
-
-    function calendar() {
-      const days = ['一','二','三','四','五','六','日'];
-      const cells = [...days.map(d => `<span class="weekday">${d}</span>`), ...Array.from({length: 35}, (_, i) => {
-        const n = i - 4;
-        if (n < 1 || n > 31) return '<span></span>';
-        const cls = n === 17 ? 'selected' : ([10,11,12,13,14].includes(n) ? 'has' : '');
-        return `<span class="${cls}">${n}</span>`;
-      })];
-      return `<section class="calendar surface"><div class="calendar-head"><button class="icon-btn" title="上个月">${icon('chevron-left')}</button><h2>2026 年 8 月</h2><button class="icon-btn" title="下个月">${icon('chevron-right')}</button></div><div class="calendar-grid">${cells.join('')}</div><div class="health"><strong>本周状态</strong><div class="health-row"><span>已纳入会话</span><strong>4</strong></div><div class="health-row"><span>待审核日报</span><strong>1</strong></div><div class="health-row"><span>待提交周报</span><strong>1</strong></div></div></section>`;
-    }
-
-    function variantB() {
-      return `<main class="b-shell"><header class="b-top"><div class="brand"><span class="brand-mark">${icon('notebook-pen')}</span>Worklog</div><div class="period-switch"><button class="icon-btn" title="上一周期">${icon('chevron-left')}</button><div class="segmented"><button class="active">日</button><button>周</button></div><button class="icon-btn" title="下一周期">${icon('chevron-right')}</button></div><div class="actions">${filters()}<button class="icon-btn" title="设置">${icon('settings')}</button></div></header><div class="b-grid">${calendar()}<section class="b-stage surface"><header class="b-stage-head"><div><span class="tiny muted">周一 · 4 个源会话</span><h1>8 月 17 日日报</h1></div>${statusBadge()}</header><div class="b-stage-body">${reportCopy()}</div><footer class="b-stage-foot"><div>${workspaceChips()}</div>${reportActions()}</footer></section><aside class="activity surface"><h2>生成与审核记录</h2><div class="activity-item current"><strong>等待你确认</strong><span class="tiny muted">v003 · 18:42</span></div><div class="activity-item"><strong>重新生成完成</strong><span class="tiny muted">冻结 4 个会话 · 18:41</span></div><div class="activity-item"><strong>手动编辑保存</strong><span class="tiny muted">v002 · 18:27</span></div><div class="activity-item"><strong>计划生成完成</strong><span class="tiny muted">v001 · 18:00</span></div><button class="btn" data-action="versions">${icon('history')}查看全部版本</button></aside></div></main>`;
-    }
-
-    function queueRow(date, title, status, badge, action, weekly = false) {
-      return `<article class="queue-row"><div class="queue-date"><strong>${date}</strong><span class="tiny muted">${weekly ? '工作周' : '日志日'}</span></div><div class="queue-main"><h2>${title}</h2><div class="queue-sources">${workspaceChips()}</div></div><div class="queue-status"><span class="badge ${badge}"><span class="dot"></span>${status}</span><span class="tiny muted">${weekly ? '5 篇已确认日报' : '4 个源会话 · v003'}</span></div><div class="queue-action"><button class="btn ${action.includes('审核') || action.includes('提交') ? 'primary' : ''}" data-action="open-focus">${icon('arrow-right')} ${action}</button></div></article>`;
-    }
-
-    function focusOverlay() {
-      return `<section class="focus-overlay ${state.focusOpen ? 'open' : ''}"><div class="focus-main"><header class="focus-head"><div class="actions"><button class="icon-btn" title="返回待处理" data-action="close-focus">${icon('arrow-left')}</button><div><strong>8 月 17 日日报</strong><div class="tiny muted">4 个源会话 · 3 个工作事项</div></div></div>${statusBadge()}</header><div class="focus-copy">${reportCopy()}</div><footer class="focus-foot"><span class="tiny muted">当前查看 v003 · 自动保存</span>${reportActions()}</footer></div><aside class="focus-aside"><section class="aside-section"><h3>来源工作区</h3>${workspaceChips()}</section><section class="aside-section"><h3>版本</h3><button class="version-row current"><strong>v003 · 当前草稿</strong><div class="tiny muted">重新生成 · 18:42</div></button><button class="version-row"><strong>v002</strong><div class="tiny muted">手动编辑 · 18:27</div></button><button class="version-row"><strong>v001</strong><div class="tiny muted">计划生成 · 18:00</div></button></section><section class="aside-section"><h3>工作事项</h3>${evidence()}</section></aside></section>`;
-    }
-
-    function variantC() {
-      return `<main class="c-shell"><header class="c-top"><div class="brand"><span class="brand-mark">${icon('notebook-pen')}</span>Worklog</div><nav class="c-tabs"><button class="c-tab active">待处理</button><button class="c-tab">全部日报</button><button class="c-tab">全部周报</button></nav><div class="actions">${filters()}<button class="icon-btn" title="设置">${icon('settings')}</button></div></header><section class="inbox-wrap"><header class="inbox-head"><div><h1>需要你处理</h1><p class="muted">确认和提交永远由你完成，计划生成只会添加待审核内容。</p></div><span class="badge amber">2 项待处理</span></header><div class="queue">${queueRow('8 月 17 日','今日工作已生成，等待确认','日报待审核','amber','审核日报')}${queueRow('8 月 10–14 日','上周周报尚未提交','周报待提交','blue','审核并提交',true)}${queueRow('8 月 14 日','周五日报已确认','当前成稿','green','查看')}${queueRow('8 月 13 日','周四日报已确认','当前成稿','green','查看')}</div></section>${focusOverlay()}</main>`;
-    }
-
-    function stateView(scenario) {
-      if (scenario === 'generating') return `<main class="state-stage"><section class="state-panel"><div class="state-icon">${icon('sparkles')}</div><h1>正在生成 8 月 17 日日报</h1><p>输入已冻结。你可以离开这个页面，生成会在后台继续；取消后任何迟到结果都不会成为草稿。</p><div class="generation-card"><header><strong>基于 4 个源会话</strong><span class="mono tiny">68%</span></header><div class="progress"><span></span></div><ul class="step-list"><li class="done">${icon('check','icon-sm')}读取并校验纳入快照</li><li class="done">${icon('check','icon-sm')}提取跨工作区工作事项</li><li class="active">${icon('loader-circle','icon-sm')}组织精简日报成稿</li><li>${icon('circle','icon-sm')}校验输出并创建草稿</li></ul><div class="actions" style="margin-top:14px;justify-content:flex-end"><button class="btn danger" data-action="cancel-generation">${icon('square')}取消生成</button></div></div></section></main>`;
-      if (scenario === 'empty') return `<main class="state-stage"><section class="state-panel"><div class="state-icon">${icon('inbox')}</div><h1>8 月 17 日还没有纳入工作</h1><p>回到需要记录的 Codex 源会话，明确运行 <span class="mono">$worklog-add</span>。本应用不会自动读取未选择的历史会话。</p><div class="actions" style="justify-content:center"><button class="btn" data-action="copy-command">${icon('copy')}复制 $worklog-add</button><button class="btn" data-action="open-settings">${icon('settings')}查看已连接工作区</button></div></section></main>`;
-      if (scenario === 'error') return `<main class="state-stage"><section class="state-panel"><div class="state-icon" style="color:var(--red)">${icon('triangle-alert')}</div><h1>本次生成没有产生草稿</h1><p>Codex 子进程在输出完成前退出。已冻结的输入和失败记录仍被保留，现有 v002 草稿没有改变。</p><div class="generation-card"><header><strong>生成失败 · 18:42</strong><span class="badge" style="background:var(--red-soft);color:var(--red)">退出码 1</span></header><p class="tiny muted">最后进度：正在组织精简日报成稿。没有写入部分结果。</p><div class="actions" style="justify-content:flex-end"><button class="btn" data-action="details">${icon('file-text')}查看记录</button><button class="btn primary" data-action="generate">${icon('refresh-cw')}使用相同输入重试</button></div></div></section></main>`;
-      if (scenario === 'onboarding') return `<main class="state-stage"><section class="onboarding"><span class="badge blue">首次启动 · 清洁切换</span><h1>把工作日志集中到一个个人日志库</h1><p class="muted">旧工作区日志会完整备份，但不会导入新库。工作区身份会保留，之后所有日报与周报默认跨工作区汇总。</p><div class="onboarding-grid"><article class="onboarding-step"><span>1</span><h2>检查旧日志库</h2><p>找到 2 个旧库并检查可读性、清单与目标备份空间。</p></article><article class="onboarding-step"><span>2</span><h2>创建迁移备份</h2><p>形成只读恢复包；已知不完整日报仅保存在备份中。</p></article><article class="onboarding-step"><span>3</span><h2>启用个人日志库</h2><p>注册原工作区身份，从干净的个人历史开始继续记录。</p></article></div><div class="backup-list"><div class="backup-row"><span class="workspace-chip plugin">Plugins/.codex-logs</span><strong>可备份 · 18 MB</strong></div><div class="backup-row"><span class="workspace-chip editor">JournalEditor/.codex-logs</span><strong>可备份 · 9 MB</strong></div></div><div class="actions" style="justify-content:flex-end"><button class="btn">退出</button><button class="btn primary" data-action="start-cutover">${icon('archive')}备份并启用</button></div></section></main>`;
-      return '';
-    }
-
-    function switcher() {
-      const index = variants.findIndex(v => v.key === state.variant);
-      const variant = variants[index];
-      return `<nav class="switcher" aria-label="原型方案切换"><button data-action="previous-variant" title="上一方案（左方向键）">${icon('chevron-left')}</button><div class="switch-label">${variant.key} — ${variant.name}</div><button data-action="next-variant" title="下一方案（右方向键）">${icon('chevron-right')}</button><span class="switch-divider"></span><select id="scenario" aria-label="页面状态"><option value="review" ${state.scenario === 'review' ? 'selected' : ''}>审核中</option><option value="generating" ${state.scenario === 'generating' ? 'selected' : ''}>生成中</option><option value="empty" ${state.scenario === 'empty' ? 'selected' : ''}>空状态</option><option value="error" ${state.scenario === 'error' ? 'selected' : ''}>错误状态</option><option value="onboarding" ${state.scenario === 'onboarding' ? 'selected' : ''}>首次启动</option></select></nav>`;
-    }
-
-    function render() {
-      let content = state.scenario === 'review' ? ({A: variantA, B: variantB, C: variantC}[state.variant]()) : stateView(state.scenario);
-      document.getElementById('app').innerHTML = `<div class="app">${titlebar()}${content}${switcher()}</div>`;
-      window.lucide?.createIcons();
-    }
-
-    function updateUrl() {
-      const next = new URL(location.href);
-      next.searchParams.set('variant', state.variant);
-      next.searchParams.set('scenario', state.scenario);
-      next.searchParams.set('style', state.style);
-      next.searchParams.set('kind', state.kind);
-      history.replaceState({}, '', next);
-    }
-
-    function cycle(delta) {
-      const index = variants.findIndex(v => v.key === state.variant);
-      state.variant = variants[(index + delta + variants.length) % variants.length].key;
-      updateUrl();
-      render();
-    }
-
-    function toast(message) {
-      const el = document.getElementById('toast');
-      el.textContent = message;
-      el.classList.add('show');
-      clearTimeout(toast.timer);
-      toast.timer = setTimeout(() => el.classList.remove('show'), 2200);
-    }
-
+    function ClassicStyle() { return `<section class="screen"><div class="workspace layout-a ${state.kind === 'weekly' ? 'weekly' : ''}">${manager()}<section class="panel"><header class="panel-head"><div><span class="eyebrow">01 / ${state.kind === 'daily' ? 'EVIDENCE STREAM' : 'WEEKLY SOURCE SET'}</span><h1>${state.kind === 'daily' ? '整体工作明细' : '周报汇总明细'}</h1></div><span class="mono tiny">${state.kind === 'daily' ? '2026-08-13' : '2026-W33'}</span></header><div class="panel-body">${evidencePanel()}</div><footer class="panel-foot"><span class="eyebrow">SOURCE VERIFIED / LOCAL ONLY</span><button class="btn" data-action="external-change">${icons.external}检查磁盘变更</button></footer></section><section class="panel"><header class="panel-head"><div><span class="eyebrow">02 / ${state.kind === 'daily' ? 'REPORT OUTPUT' : 'WEEKLY REPORT'}</span><h1>${state.kind === 'daily' ? '日报成稿' : '周报成稿'}</h1></div><div>${status()}<div class="eyebrow" style="margin-top:7px;text-align:right">v00${state.version}</div></div></header><div class="panel-body">${reportContent()}</div><footer class="panel-foot">${reportActions()}</footer></section></div></section>`; }
+    function detailComponent(extra = '') { return `<section class="panel ${extra}"><header class="panel-head"><div><span class="eyebrow">01 / ${state.kind === 'daily' ? 'EVIDENCE STREAM' : 'WEEKLY SOURCE SET'}</span><h1>${state.kind === 'daily' ? '整体工作明细' : '周报汇总明细'}</h1></div><span class="mono tiny">${state.kind === 'daily' ? '2026-08-13' : '2026-W33'}</span></header><div class="panel-body">${evidencePanel()}</div><footer class="panel-foot"><span class="eyebrow">SOURCE VERIFIED / LOCAL ONLY</span>${detailAction()}</footer></section>`; }
+    function reportComponent(extra = '') { return `<section class="panel ${extra}"><header class="panel-head"><div><span class="eyebrow">02 / ${state.kind === 'daily' ? 'REPORT OUTPUT' : 'WEEKLY REPORT'}</span><h1>${state.kind === 'daily' ? '日报成稿' : '周报成稿'}</h1></div><div>${status()}<div class="eyebrow" style="margin-top:7px;text-align:right">v00${state.version}</div></div></header><div class="panel-body">${reportContent()}</div><footer class="panel-foot">${reportActions()}</footer></section>`; }
+    function ModernStyle() { return `<section class="screen"><div class="layer-workspace ${state.kind === 'weekly' ? 'weekly' : ''}">${manager()}${detailComponent('layer-detail')}${reportComponent('layer-report')}</div></section>`; }
+    function render() { document.getElementById('app').innerHTML = currentStyle() === 'modern' ? ModernStyle() : ClassicStyle(); }
+    function textareaValue() { return document.querySelector('textarea')?.value || state.text; }
     document.addEventListener('click', event => {
-      const action = event.target.closest('[data-action]')?.dataset.action;
-      if (action === 'previous-variant') return cycle(-1);
-      if (action === 'next-variant') return cycle(1);
-      if (action === 'toggle-filter') { state.filterOpen = !state.filterOpen; return render(); }
-      if (action === 'open-focus') { state.focusOpen = true; return render(); }
-      if (action === 'close-focus') { state.focusOpen = false; return render(); }
-      if (action === 'generate') { state.scenario = 'generating'; updateUrl(); render(); return; }
-      if (action === 'cancel-generation') { state.scenario = 'review'; updateUrl(); render(); toast('生成已取消，未创建草稿'); return; }
-      if (action === 'confirm') { state.confirmed = true; render(); toast(state.kind === 'weekly' ? '周报已标记为已提交' : 'v003 已确认为当前成稿'); return; }
-      if (action === 'versions') { state.focusOpen = true; if (state.variant !== 'C') toast('版本记录：v003 当前草稿、v002 手动编辑、v001 计划生成'); render(); return; }
-      if (action === 'edit') return toast('进入正文编辑模式（原型不保存）');
-      if (action === 'copy-command') return navigator.clipboard?.writeText('$worklog-add').then(() => toast('已复制 $worklog-add'));
-      if (action === 'details') return toast('失败记录会包含冻结输入摘要、JSONL 进度和退出信息');
-      if (action === 'open-settings') return toast('3 个工作区已登记，当前没有源会话纳入该日志日');
-      if (action === 'start-cutover') return toast('原型不会写入或备份任何真实数据');
-      const kind = event.target.closest('[data-kind]')?.dataset.kind;
-      if (kind) { state.kind = kind; state.confirmed = false; updateUrl(); render(); }
       const style = event.target.closest('[data-style]')?.dataset.style;
-      if (style) { state.style = style; updateUrl(); render(); }
+      if (style) { setStyle(style); return; }
+      const kind = event.target.closest('[data-kind]')?.dataset.kind;
+      if (kind) { state.kind = kind; state.text = kind === 'weekly' ? weeklyText : initialText; state.version = kind === 'weekly' ? 1 : 3; state.confirmed = false; state.editing = false; render(); return; }
+      const date = Number(event.target.closest('[data-date]')?.dataset.date);
+      if (date) { state.selectedDate = date; render(); toast(`已切换到 2026-08-${String(date).padStart(2, '0')}`); return; }
+      const workspace = event.target.closest('[data-workspace]')?.dataset.workspace;
+      if (workspace) { state.workspace = workspace; render(); toast(workspace === 'all' ? '正在查看全部工作区' : `仅筛选 ${workspace === 'plugins' ? 'Plugins' : 'JournalEditor'}；报告边界不变`); return; }
+      const month = event.target.closest('[data-month]')?.dataset.month;
+      if (month) { toast('原型仅展示 2026 年 8 月'); return; }
+      const action = event.target.closest('[data-action]')?.dataset.action; if (!action) return;
+      if (action === 'versions') { openVersions(); return; }
+      if (action === 'close-versions') { document.getElementById('versionDrawer').classList.remove('open'); return; }
+      if (action === 'edit') { state.editing = true; render(); document.querySelector('textarea')?.focus(); }
+      if (action === 'cancel-edit') { state.editing = false; render(); }
+      if (action === 'save-edit') { state.text = textareaValue(); state.version += 1; state.editing = false; state.confirmed = false; render(); toast(`修改已保存为新草稿 v00${state.version}`); }
+      if (action === 'regenerate') { state.version += 1; state.confirmed = false; render(); toast(`已重新生成 v00${state.version}，旧版本仍保留`); }
+      if (action === 'confirm') { state.confirmed = true; state.editing = false; render(); toast(`v00${state.version} 已成为当前日报成稿`); }
+      if (action === 'external-change') document.getElementById('modal').classList.add('open');
+      if (action === 'dismiss-modal') document.getElementById('modal').classList.remove('open');
+      if (action === 'save-copy') { document.getElementById('modal').classList.remove('open'); toast('外部文件已另存，不改变当前日报'); }
+      if (action === 'import-external') { state.version += 1; state.confirmed = false; document.getElementById('modal').classList.remove('open'); render(); toast(`外部内容已导入为新草稿 v00${state.version}`); }
     });
-
-    document.addEventListener('change', event => {
-      if (event.target.id === 'scenario') { state.scenario = event.target.value; updateUrl(); render(); return; }
-      const workspace = event.target.dataset.workspace;
-      if (workspace) {
-        if (event.target.checked) state.included.add(workspace); else state.included.delete(workspace);
-        render();
-      }
+    document.addEventListener('pointermove', event => {
+      const glass = event.target.closest('.layer-workspace .liquid-actions');
+      if (!glass) return;
+      const rect = glass.getBoundingClientRect();
+      glass.style.setProperty('--glass-x', `${Math.round((event.clientX - rect.left) / rect.width * 100)}%`);
+      glass.style.setProperty('--glass-y', `${Math.round((event.clientY - rect.top) / rect.height * 100)}%`);
     });
-
-    document.addEventListener('keydown', event => {
-      if (event.target.matches('input, textarea, select, [contenteditable]')) return;
-      if (event.key === 'ArrowLeft') cycle(-1);
-      if (event.key === 'ArrowRight') cycle(1);
-      if (event.key === 'Escape' && state.focusOpen) { state.focusOpen = false; render(); }
-    });
-
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') { document.getElementById('modal').classList.remove('open'); document.getElementById('versionDrawer').classList.remove('open'); } });
     render();
   </script>
 </body>
